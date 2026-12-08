@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-OKF v0.3 (planning-board #391). Built against second-brain-core
-`okf-v03/migrate-offer` @ `930c45c`. Do not release before second-brain-core
-v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
+OKF v0.3 (planning-board #391). Built and tested against second-brain-core
+v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
+
+### Fixed
+
+- `log.md` is written in second-brain-core's form: newest entry first, no
+  blank line between entries. Core v0.4.0 holds a migrated log in any other
+  form, so `declare` refused every migrated bundle.
 
 ### Changed
 

@@ -24,10 +24,10 @@ jobs:
       # OKF v0.3 (planning-board #391). PyYAML is what OKF's validator and the
       # shared migration read with. The migration is second-brain-core's own
       # okf_migrate.py at the pinned head it was reviewed at; DEKC does not
-      # fork it. Move the pin when second-brain-core v0.3 is released.
+      # fork it. Pinned to the second-brain-core v0.4.0 release (OKF v0.3).
       - name: OKF v0.3 writers, readers and migration
         env:
-          SBC_SHA: 930c45c9772a4fd2bcc1477d9c1b6ae0050de563
+          SBC_SHA: 0c45aece1e95bbcacb667bf9c5e8f3f1731fe851  # v0.4.0
         run: |
           pip install pyyaml
           git init --quiet "$RUNNER_TEMP/sbc"

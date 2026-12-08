@@ -24,7 +24,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Shared OKF v0.3 helpers, copied byte for byte from second-brain-core
-# (okf-v03/migrate-offer @ 930c45c). Do not edit them here.
+# v0.4.0 (0c45aec). Do not edit them here.
 from okf_edges import edge_target, mirror_body, strip_mirror, transition_links  # noqa: E402
 from okf_lifecycle import RECORD_KEY, write_status  # noqa: E402
 from okf_v03 import dump_frontmatter as _dump_v03  # noqa: E402
@@ -1285,6 +1285,28 @@ def render_catalog_index(bundle: Path, catalog: str, *, upgrade: bool = False) -
 
 
 _DAY = re.compile(r"^## (\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
+_ENTRY = re.compile(r"^[-*] +(\d{4}-\d{2}-\d{2}(?:T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?)")
+
+
+def _tidy_day(section: str) -> str:
+    """One day in second-brain-core's log form: newest entry first (equal times
+    keep their order), no blank line between entries. Core's migration
+    rewrites any other form, and it holds a log that has our legacy comment."""
+    lines = section.strip("\n").split("\n")
+    head, blocks = [lines[0]], []
+    for line in lines[1:]:
+        if _ENTRY.match(line):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+        else:
+            head.append(line)
+    for block in blocks:
+        while not block[-1].strip():
+            block.pop()
+    blocks.sort(key=lambda b: _ENTRY.match(b[0]).group(1), reverse=True)  # stable for ties
+    top = "\n".join(head).rstrip("\n")
+    return top + "\n\n" + "\n".join(ln for b in blocks for ln in b) if blocks else top
 
 
 def upgrade_log(text: str) -> str:
@@ -1307,7 +1329,7 @@ def upgrade_log(text: str) -> str:
     head = head.strip("\n") or "# Change log"
     if not head.lstrip().startswith("# ") and not head.startswith("# "):
         head = "# Change log\n\n" + head
-    out = head + "\n\n" + "\n\n".join(sec.strip("\n") for sec in sections)
+    out = head + "\n\n" + "\n\n".join(_tidy_day(sec) for sec in sections)
     out = out.rstrip("\n") + "\n"
     if comments:
         out += "\n" + "\n".join(comments) + "\n"
@@ -1333,12 +1355,15 @@ def append_log(bundle: Path, message: str) -> None:
     found = re.search(rf"^## {today}[ \t]*$", text, re.M)
     if found:
         cut = found.end()
-        text = f"{text[:cut]}\n\n{entry}\n\n{text[cut:].lstrip(chr(10))}"
+        stop = [m.start() for m in (_DAY.search(text, cut), re.compile(rf"^<!-- {LEGACY_KEY}: ", re.M).search(text, cut)) if m]
+        end = min(stop, default=len(text))
+        day = _tidy_day(f"## {today}\n\n{entry}\n{text[cut:end]}")
+        text = f"{text[:found.start()]}{day}\n\n{text[end:].lstrip(chr(10))}"
     else:
         first = _DAY.search(text) or re.search(rf"^<!-- {LEGACY_KEY}: ", text, re.M)
         cut = first.start() if first else len(text)
         text = f"{text[:cut].rstrip(chr(10))}\n\n## {today}\n\n{entry}\n\n{text[cut:]}"
-    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n")
     log.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
 
 

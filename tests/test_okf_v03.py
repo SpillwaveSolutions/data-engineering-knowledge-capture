@@ -191,6 +191,27 @@ class Pages(unittest.TestCase):
         for line in ("- old", "- new", "# Change log"):
             self.assertIn(line, out)
 
+    def test_log_is_in_core_form(self):
+        """Core 0.4.0 rewrites a v0.3 log in any other form, and holds one
+        that has our legacy comment. DEKC must write Core's form."""
+        sbc = m.find_sbc()
+        if sbc is None:
+            self.skipTest("needs second-brain-core (set SBC_ROOT)")
+        sys.path.insert(0, str(sbc))
+        import okf_migrate as core
+        legacy = ("---\ntitle: Change log\n---\n\n# Change log\n\n## 2026-01-01\n\n"
+                  "- 2026-01-01T09:00:00Z: first\n\n- 2026-01-01T10:00:00Z: second\n\n"
+                  "- 2026-01-01T10:00:00Z: third\n\n## 2026-02-01\n\n- 2026-02-01T01:00:00Z: new\n")
+        logs = [d.upgrade_log(legacy).split("\n<!-- ")[0]]
+        d.ensure_bundle(self.bundle)
+        d.append_log(self.bundle, "one")
+        d.append_log(self.bundle, "two")
+        logs.append((self.bundle / "log.md").read_text())
+        for text in logs:
+            self.assertEqual(core.step_log({}, text)[0], text)
+        self.assertLess(logs[0].index("second"), logs[0].index("third"))
+        self.assertLess(logs[0].index("third"), logs[0].index("first"))
+
 
 def _sbc() -> Path | None:
     return m.find_sbc()
