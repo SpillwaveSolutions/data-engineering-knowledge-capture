@@ -47,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
     CATALOGS,
+    FRONTMATTER_RE,
     RUN_KEY,
     RUN_WORDS,
     is_run_receipt,
@@ -84,11 +85,42 @@ def _body_lines(text: str) -> Counter:
     return _lines(body)
 
 
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w.-]*)[ \t]*:(?:[ \t]|$)")
+
+
+def _frontmatter_doubt(text: str) -> str | None:
+    """Why the lenient reader may not hold all of this frontmatter, or None.
+
+    The migration moves a legacy page's frontmatter into a comment. A duplicate
+    key or a line the reader cannot place would be lost there, so hold it."""
+    m = FRONTMATTER_RE.match(text)
+    if not m:
+        return None
+    keys: list[str] = []
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.lstrip().startswith("#") or line[:1] in (" ", "\t", "-"):
+            continue
+        found = _TOP_KEY.match(line)
+        if not found:
+            return f"frontmatter line the reader cannot place: {line[:40]!r}"
+        keys.append(found.group(1))
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    if dupes:
+        return f"duplicate frontmatter key: {', '.join(dupes)}"
+    fm, _ = parse_frontmatter(text)
+    if set(fm) != set(keys):
+        return "frontmatter would not read back the same"
+    return None
+
+
 def _plan_index(bundle: Path, catalog: str) -> tuple[dict, Path, str] | None:
     index = bundle / catalog / "index.md"
     if not index.is_file() or not index.read_text(encoding="utf-8").startswith("---"):
         return None
     rel = f"{catalog}/index.md"
+    doubt = _frontmatter_doubt(index.read_text(encoding="utf-8"))
+    if doubt:
+        return {"path": rel, "held": doubt}, index, ""
     try:
         found = render_catalog_index(bundle, catalog, upgrade=True)
     except ValueError as exc:
@@ -109,6 +141,9 @@ def _plan_log(bundle: Path) -> tuple[dict, Path, str] | None:
     before = log.read_text(encoding="utf-8")
     if not before.startswith("---"):
         return None
+    doubt = _frontmatter_doubt(before)
+    if doubt:
+        return {"path": "log.md", "held": doubt}, log, ""
     try:
         after = upgrade_log(before)
     except ValueError as exc:

@@ -353,8 +353,8 @@ def iter_typed_edges(fm: dict[str, Any]) -> list[tuple[str, str]]:
                 if isinstance(t, str) and t:
                     tgt = t if t.startswith("/") else "/" + t.lstrip("/")
                     out.append((tgt, rel))
-                elif isinstance(t, dict) and t.get("target"):
-                    out.append((t["target"], rel))
+                elif isinstance(t, dict) and edge_target(t):
+                    out.append((edge_target(t), rel))
     return out
 
 
@@ -850,7 +850,14 @@ def _after_events(at: str, events: list[Any]) -> str:
             latest = when
     if moment is None or latest is None or latest < moment:
         return at
-    return (latest + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (latest + timedelta(seconds=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _event_list(value: Any) -> list[Any]:
+    """``verified`` as a list of events. OKF also accepts one mapping."""
+    if isinstance(value, dict):
+        return [value]
+    return list(value) if isinstance(value, list) else []
 
 
 def is_run_receipt(fm: dict[str, Any]) -> bool:
@@ -893,7 +900,7 @@ def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[s
         out["status"] = status
         if keep:
             out[RECORD_KEY] = keep
-    events = list(previous.get("verified") or []) if isinstance(previous.get("verified"), list) else []
+    events = _event_list(previous.get("verified"))
     if previous.get("verified") is True and _moment(previous.get("timestamp")):
         # Legacy machine check, carried forward as the shared migration does.
         events = [{"by": MIGRATION_ACTOR, "at": str(previous["timestamp"])}]
@@ -903,13 +910,15 @@ def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[s
         at = str(stamp) if stamp else utc_now()
         gen = {"by": str(author or SCAFFOLD_ACTOR), "at": _after_events(at, events)}
     out["generated"] = gen
-    if isinstance(verified, list):
-        events = list(verified)
+    if isinstance(verified, (list, dict)):
+        events = _event_list(verified)
     elif verified is True:
         events.append({"by": EVIDENCE_ACTOR, "at": gen["at"]})
     if events:
         out["verified"] = events
     for key, value in previous.items():
+        if key == RECORD_KEY and word:
+            continue  # the writer gave a status: its own record word, or none, wins
         if str(key).startswith("x-") and key not in out:
             out[key] = value
     if isinstance(out.get("links"), list):
@@ -976,7 +985,7 @@ def write_concept(
             old_v03 = to_v03(old_fm)
         except ValueError:
             old_v03 = old_fm
-        if _meaning(old_v03, old_body) != _meaning(fm, body):
+        if _meaning(old_v03, reading_body(old_v03, old_body)) != _meaning(fm, reading_body(fm, body)):
             old_gen = old_fm.get("generated")
             old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
             base = str(old_at) if stable and old_at else fm["generated"]["at"]
@@ -1100,7 +1109,13 @@ def add_edge(path: Path, target: str, rel: str, *, author: str | None = None) ->
     old_gen = fm.get("generated") if isinstance(fm.get("generated"), dict) else {}
     fresh = {k: v for k, v in fm.items() if k not in _MEANING_SKIP}
     fresh["author"] = (author or "").strip() or _AUTHOR.get() or old_gen.get("by") or SCAFFOLD_ACTOR
-    save_concept(path, to_v03(fresh, fm), body)
+    try:
+        new_fm = to_v03(fresh, fm)
+    except ValueError as exc:
+        # Hold: a status DEKC cannot map. Leave the page as it is; the capture goes on.
+        print(f"held {path}: {exc}", file=sys.stderr)
+        return False
+    save_concept(path, new_fm, body)
     return True
 
 
@@ -1273,7 +1288,7 @@ def append_log(bundle: Path, message: str) -> None:
         # A legacy log keeps its shape and order until /dekc-migrate (#364).
         heading = f"## {today}"
         if re.search(rf"^{heading}[ \t]*$", text, re.M):
-            text = re.sub(rf"^{heading}[ \t]*\n", f"{heading}\n\n{entry}\n", text, count=1, flags=re.M)
+            text = re.sub(rf"^{heading}[ \t]*\n", lambda _m: f"{heading}\n\n{entry}\n", text, count=1, flags=re.M)
             text = re.sub(r"\n{3,}", "\n\n", text)
         else:
             text = text.rstrip() + f"\n\n{heading}\n\n{entry}\n"

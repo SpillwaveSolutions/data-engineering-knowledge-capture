@@ -11,6 +11,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
+    _MEANING_SKIP,
     add_edge,
     add_typed_link,
     append_log,
@@ -102,6 +103,9 @@ def merge_schema_contains(
     bullet = f"- [{child_name}]({child_ref})"
     if spath.is_file():
         fm, body = parse_frontmatter(spath.read_text(encoding="utf-8"))
+        # A new edge is a new meaning: drop the old provenance so the write
+        # stamps a fresh generated under the claimed author (as add_edge does).
+        fm = {k: v for k, v in fm.items() if k not in _MEANING_SKIP}
         add_typed_link(fm, child_ref, "contains")
         if bullet not in body:
             body = body.rstrip() + f"\n{bullet}\n"

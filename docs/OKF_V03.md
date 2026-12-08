@@ -25,8 +25,16 @@ New keys use the `x-dekc-` prefix (#371).
   stays current. A changed meaning moves `generated.at` past every earlier
   check. The earlier checks stay in the file as history.
 - A status word that DEKC does not know stops the write. DEKC does not guess.
-- Search, the SQLite index and packs read the body without the `## Related`
-  mirror. The mirror repeats `links`, so scores and pack tokens do not change.
+- Search, the SQLite index, packs, grade and brain read the body without the
+  `## Related` mirror. The mirror repeats `links`, so scores and pack tokens do
+  not change. A search hit now shows `status: stable` where it showed `active`.
+- In a bundle that is not migrated yet, a capture writes the concept pages it
+  touches in v0.3 shapes, one page at a time. A legacy `verified: true` on such
+  a page is carried forward as a check by `okf-migrate/0.3`, as the shared
+  migration does. Catalog pages and `log.md` keep their legacy shape until you
+  run `/dekc-migrate`.
+- A status word that DEKC cannot map stops a write. When a capture only adds
+  an edge to such a page, DEKC holds the page, leaves it as it is, and goes on.
 
 ## Migrate an old bundle
 
@@ -72,3 +80,10 @@ OKF's validator. After: 0 errors and 0 warnings, `okf_version: "0.3"`.
 - The shared migration holds an `index.md` that has `tags`. The DEKC pass
   covers DEKC's own catalogs. A catalog that DEKC does not declare stays
   held. Reported to second-brain-core.
+- The shared `okf_edges.py` does not know about code fences. A link inside a
+  fence counts as a body link, and a fenced line that matches a mirror line
+  exactly is hidden from readers. Files on disk do not change. The fix belongs
+  in second-brain-core, because DEKC copies that file byte for byte.
+- `prepare --apply` writes each DEKC page whole, one at a time. It has no
+  journal. A rerun picks up the rest, because a converted page no longer
+  starts with `---`.

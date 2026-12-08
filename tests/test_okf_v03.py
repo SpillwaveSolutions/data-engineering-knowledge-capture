@@ -386,5 +386,86 @@ class CouncilFixes(unittest.TestCase):
         self.assertEqual(self.hook().stdout, "")
 
 
+class CouncilRound2(unittest.TestCase):
+    """Tech council round 2 on PR 60."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bundle = self.tmp / "knowledge"
+        shutil.copytree(ROOT / "tests" / "fixtures" / "okf-v02-sample", self.bundle)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_offset_check_is_compared_in_utc(self):  # B1
+        at = d._after_events("2026-01-01T05:00:00Z", [{"by": "human:rick", "at": "2026-01-01T01:00:00-05:00"}])
+        self.assertEqual(at, "2026-01-01T06:00:01Z")
+
+    def test_single_mapping_check_is_kept(self):  # B2
+        check = {"by": "human:rick", "at": "2026-03-01T00:00:00Z"}
+        fm = d.to_v03({"type": "Table", "title": "t"}, {"verified": check})
+        self.assertEqual(fm["verified"], [check])
+        fm = d.to_v03({"type": "Table", "title": "t", "verified": check})
+        self.assertEqual(fm["verified"], [check])
+
+    def test_duplicate_catalog_key_is_held(self):  # B3
+        index = self.bundle / "tables/index.md"
+        text = index.read_text(encoding="utf-8")
+        index.write_text(text.replace("---\n", "---\ntitle: First\ntitle: Second\n", 1), encoding="utf-8")
+        before = index.read_text(encoding="utf-8")
+        report = m.prepare(self.bundle, apply=True)
+        held = {h["path"]: h["held"] for h in report["holds"]}
+        self.assertIn("duplicate frontmatter key: title", held["tables/index.md"])
+        self.assertEqual(index.read_text(encoding="utf-8"), before)
+
+    def test_legacy_log_takes_a_backslash_twice_a_day(self):  # F1
+        d.append_log(self.bundle, r"path C:\data\1 and \d")
+        d.append_log(self.bundle, r"again \1")
+        log = (self.bundle / "log.md").read_text(encoding="utf-8")
+        self.assertIn(r"path C:\data\1 and \d", log)
+        self.assertIn(r"again \1", log)
+        self.assertTrue(log.startswith("---"))
+
+    def test_add_edge_holds_an_unmapped_status(self):  # F3
+        page = self.bundle / "tables/odd.md"
+        page.write_text("---\ntype: Table\ntitle: odd\nstatus: open\n---\n# odd\n", encoding="utf-8")
+        before = page.read_text(encoding="utf-8")
+        self.assertFalse(d.add_edge(page, "/layers/silver.md", "layered_as", author=AUTHOR))
+        self.assertEqual(page.read_text(encoding="utf-8"), before)
+
+    def test_schema_contains_moves_past_a_human_check(self):  # F4
+        sys.path.insert(0, str(SCRIPTS))
+        import dekc_capture as c
+        schema = next((self.bundle / "schemas").glob("*.md"), None) if (self.bundle / "schemas").is_dir() else None
+        name = d.parse_frontmatter(schema.read_text())[0]["title"] if schema and schema.name != "index.md" else "sales"
+        srel = d.path_for_type("Schema", d.slugify(name))
+        d.write_knowledge(self.bundle, srel, {"type": "Schema", "title": name, "description": "x",
+                                              "timestamp": "2026-01-01T00:00:00Z", "status": "active"},
+                          f"# {name}\n", author=AUTHOR)
+        fm, body = d.parse_frontmatter((self.bundle / srel).read_text())
+        fm["verified"] = [{"by": "human:rick", "at": "2026-06-01T00:00:00Z"}]
+        d.save_concept(self.bundle / srel, fm, body)
+        token = d._AUTHOR.set(AUTHOR)
+        try:
+            c.merge_schema_contains(self.bundle, name, "tables/new-child.md", "new_child")
+        finally:
+            d._AUTHOR.reset(token)
+        fm, _ = d.parse_frontmatter((self.bundle / srel).read_text())
+        self.assertGreater(fm["generated"]["at"], "2026-06-01T00:00:00Z")
+        self.assertEqual(fm["generated"]["by"], AUTHOR)
+
+    def test_legacy_page_with_links_saves_as_skipped(self):  # F7
+        rel = "tables/silver-orders.md"
+        fm, body = d.parse_frontmatter((self.bundle / rel).read_text())
+        d.write_concept(self.bundle, rel, dict(fm), body)  # converts once
+        _, action = d.write_concept(self.bundle, rel, dict(fm), body)
+        self.assertEqual(action, "skipped")
+
+    def test_new_status_drops_an_old_record_word(self):  # F8
+        fm = d.to_v03({"type": "Table", "title": "t", "status": "active"},
+                      {"status": "stable", d.RECORD_KEY: "recorded"})
+        self.assertNotIn(d.RECORD_KEY, fm)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,4 +80,4 @@ RC=$?
 [[ $RC -eq 10 ]] || exit 0
 [[ "$OUT" == *'"needs_migration"'* ]] || exit 0
 
-emit "Data Engineering Knowledge Capture: the DEKC bundle at ${BUNDLE} uses the legacy OKF v0.2 layout. At a natural pause, offer the user /dekc-migrate (prefer it to /sbc-migrate for this bundle: it also moves DEKC catalog pages and run records). One pass, nothing changes until they say yes, every file is checked and rolled back on any problem. If they decline, offer to snooze the reminder for 7 days. Do not migrate without consent."
+emit "Data Engineering Knowledge Capture: the DEKC bundle at ${BUNDLE} uses the legacy OKF v0.2 layout. At a natural pause, offer the user /dekc-migrate (prefer it to /sbc-migrate for this bundle: it also moves DEKC catalog pages and run records). Nothing changes until they say yes. The shared step checks every file and rolls back on any problem; the DEKC step writes each page whole and holds any page it cannot convert safely. If they decline, offer to snooze the reminder for 7 days. Do not migrate without consent."
