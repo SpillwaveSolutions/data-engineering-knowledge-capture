@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-08
 
 OKF v0.3 (planning-board #391). Built and tested against second-brain-core
 v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
