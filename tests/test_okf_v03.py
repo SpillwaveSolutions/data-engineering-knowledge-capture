@@ -191,27 +191,57 @@ class Pages(unittest.TestCase):
         for line in ("- old", "- new", "# Change log"):
             self.assertIn(line, out)
 
+    def _core_plan(self, log: str) -> dict:
+        """Core's full migration plan for a v0.3 bundle that holds this log."""
+        (self.bundle / "log.md").write_text(log)
+        out = subprocess.run(
+            [sys.executable, str(m.find_sbc() / "okf_migrate.py"), "plan", "--bundle", str(self.bundle)],
+            capture_output=True, text=True, check=False,
+        ).stdout
+        return json.loads(out)
+
     def test_log_is_in_core_form(self):
         """Core 0.4.0 rewrites a v0.3 log in any other form, and holds one
-        that has our legacy comment. DEKC must write Core's form."""
-        sbc = m.find_sbc()
-        if sbc is None:
+        that has our legacy comment. Every DEKC log shape must plan clean."""
+        if m.find_sbc() is None:
             self.skipTest("needs second-brain-core (set SBC_ROOT)")
-        sys.path.insert(0, str(sbc))
-        import okf_migrate as core
-        legacy = ("---\ntitle: Change log\n---\n\n# Change log\n\n## 2026-01-01\n\n"
-                  "- 2026-01-01T09:00:00Z: first\n\n- 2026-01-01T10:00:00Z: second\n\n"
-                  "- 2026-01-01T10:00:00Z: third\n\n## 2026-02-01\n\n- 2026-02-01T01:00:00Z: new\n")
-        logs = [d.upgrade_log(legacy).split("\n<!-- ")[0]]
         d.ensure_bundle(self.bundle)
-        d.append_log(self.bundle, "one")
-        d.append_log(self.bundle, "two")
-        logs.append((self.bundle / "log.md").read_text())
-        for text in logs:
-            self.assertEqual(core.step_log({}, text)[0], text)
-        self.assertLess(logs[0].index("second"), logs[0].index("third"))
-        self.assertLess(logs[0].index("third"), logs[0].index("first"))
+        today = d.utc_now()[:10]
+        log = self.bundle / "log.md"
+        legacy = (f"---\ntitle: Change log\n---\n\n# Change log\n\n## 2026-01-01\n\n"
+                  f"- 2026-01-01T09:00:00Z: first\n\n- 2026-01-01T10:00:00Z: second\n\n"
+                  f"- 2026-01-01T10:00:00Z: third\n\n## {today}\n\nWhy today matters.\n\n"
+                  f"- {today}T00:00:00Z: early\n")
+        upgraded = d.upgrade_log(legacy)
+        self.assertTrue(upgraded.rstrip().endswith("-->"))  # the comment Core holds on stays in
+        self.assertLess(upgraded.index("second"), upgraded.index("third"))
+        self.assertLess(upgraded.index("third"), upgraded.index("first"))
+        loose = ("# Change log\n\n## 2026-01-01\n\n- 2026-01-01T09:00:00Z: a\n\n"
+                 "- 2026-01-01T10:00:00Z: b\n\n" + upgraded.splitlines()[-1] + "\n")
+        for start in (upgraded, loose):
+            plan = self._core_plan(start if start is upgraded else loose)
+            if start is upgraded:
+                self.assertEqual((plan["changed"], plan["holds"]), (0, []), plan["holds"])
+            d.append_log(self.bundle, "one")  # same day as the upgraded log's last day
+            d.append_log(self.bundle, "two")
+            text = log.read_text()
+            plan = self._core_plan(text)
+            self.assertEqual((plan["changed"], plan["holds"]), (0, []), plan["holds"])
+            self.assertTrue(text.rstrip().endswith("-->"))
+            self.assertLess(text.index(": two"), text.index(": one"))
+            if start is upgraded:
+                self.assertLess(text.index("Why today matters."), text.index(": two"))
 
+    def test_log_with_a_fence_is_not_sorted(self):
+        fenced = ("# Change log\n\n## 2026-01-01\n\n- 2026-01-01T09:00:00Z: example\n\n"
+                  "```\n- 2026-01-01T01:00:00Z: inside\n- 2026-01-01T02:00:00Z: inside too\n```\n")
+        with self.assertRaises(ValueError):
+            d.upgrade_log(fenced)
+        d.ensure_bundle(self.bundle)
+        (self.bundle / "log.md").write_text(fenced)
+        d.append_log(self.bundle, "new")
+        text = (self.bundle / "log.md").read_text()
+        self.assertIn("```\n- 2026-01-01T01:00:00Z: inside\n- 2026-01-01T02:00:00Z: inside too\n```", text)
 
 def _sbc() -> Path | None:
     return m.find_sbc()

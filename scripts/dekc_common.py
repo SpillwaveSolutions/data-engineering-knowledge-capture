@@ -18,6 +18,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1286,37 +1287,48 @@ def render_catalog_index(bundle: Path, catalog: str, *, upgrade: bool = False) -
 
 _DAY = re.compile(r"^## (\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
 _ENTRY = re.compile(r"^[-*] +(\d{4}-\d{2}-\d{2}(?:T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?)")
+_LEGACY = re.compile(rf"^<!-- {LEGACY_KEY}: .* -->$", re.M)
+_FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
 
 
 def _tidy_day(section: str) -> str:
-    """One day in second-brain-core's log form: newest entry first (equal times
-    keep their order), no blank line between entries. Core's migration
-    rewrites any other form, and it holds a log that has our legacy comment."""
+    """One day in second-brain-core v0.4.0's log form (okf_migrate.step_log).
+
+    Text before the first entry stays on top. Entries follow, newest first,
+    with no blank line between them. The sort key is the entry's date and time
+    as written, which is the key Core uses, so equal times keep their order.
+    Core rewrites a log in any other form and holds one with our legacy comment.
+    """
     lines = section.strip("\n").split("\n")
-    head, blocks = [lines[0]], []
+    intro: list[str] = []
+    blocks: list[list[str]] = []
     for line in lines[1:]:
         if _ENTRY.match(line):
             blocks.append([line])
         elif blocks:
             blocks[-1].append(line)
-        else:
-            head.append(line)
-    for block in blocks:
-        while not block[-1].strip():
+        elif intro or line.strip():
+            intro.append(line)
+    for block in (intro, *blocks):
+        while block and not block[-1].strip():
             block.pop()
     blocks.sort(key=lambda b: _ENTRY.match(b[0]).group(1), reverse=True)  # stable for ties
-    top = "\n".join(head).rstrip("\n")
-    return top + "\n\n" + "\n".join(ln for b in blocks for ln in b) if blocks else top
+    body = intro + [ln for b in blocks for ln in b]
+    return "\n".join([lines[0], "", *body]) if body else lines[0]
 
 
 def upgrade_log(text: str) -> str:
-    """Legacy log.md to OKF v0.3 section 9: no frontmatter, newest date first.
+    """A log.md in OKF v0.3 section 9 form: no frontmatter, newest date first.
 
-    Every line is kept. The old frontmatter goes into the trailing comment.
-    Lines before the first date heading stay on top.
+    Blank lines between entries go. Every other line is kept. Legacy
+    frontmatter goes into the trailing comment. Lines before the first date
+    heading stay on top. A log with a code fence raises ValueError, because
+    sorting could move a line into or out of the fence.
     """
     fm, body = parse_frontmatter(text)
-    comments = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", body, re.M)
+    if _FENCE.search(body):
+        raise ValueError("log.md has a code fence; sorting could move lines across it; fix by hand")
+    comments = _LEGACY.findall(body)
     body = re.sub(rf"^<!-- {LEGACY_KEY}: .* -->\n?", "", body, flags=re.M)
     if fm:
         if comments:
@@ -1334,6 +1346,10 @@ def upgrade_log(text: str) -> str:
     if comments:
         out += "\n" + "\n".join(comments) + "\n"
     return out
+
+
+def _words(text: str) -> Counter:
+    return Counter(ln for ln in text.splitlines() if ln.strip())
 
 
 def append_log(bundle: Path, message: str) -> None:
@@ -1354,17 +1370,24 @@ def append_log(bundle: Path, message: str) -> None:
         return
     found = re.search(rf"^## {today}[ \t]*$", text, re.M)
     if found:
-        cut = found.end()
-        stop = [m.start() for m in (_DAY.search(text, cut), re.compile(rf"^<!-- {LEGACY_KEY}: ", re.M).search(text, cut)) if m]
-        end = min(stop, default=len(text))
-        day = _tidy_day(f"## {today}\n\n{entry}\n{text[cut:end]}")
-        text = f"{text[:found.start()]}{day}\n\n{text[end:].lstrip(chr(10))}"
+        # Before today's first entry: after any text that opens the day, and
+        # first among entries with the same time.
+        ends = [m.start() for m in (_DAY.search(text, found.end()), _LEGACY.search(text, found.end())) if m]
+        day_end = min(ends, default=len(text))
+        first = re.compile(r"^[-*] +\d{4}-", re.M).search(text, found.end(), day_end)
+        cut = first.start() if first else day_end
+        text = f"{text[:cut].rstrip(chr(10))}\n{entry}\n{text[cut:]}"
     else:
-        first = _DAY.search(text) or re.search(rf"^<!-- {LEGACY_KEY}: ", text, re.M)
+        first = _DAY.search(text) or _LEGACY.search(text)
         cut = first.start() if first else len(text)
         text = f"{text[:cut].rstrip(chr(10))}\n\n## {today}\n\n{entry}\n\n{text[cut:]}"
-    text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n")
-    log.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    try:
+        tidy = upgrade_log(text)  # the whole log, so an older day in the old form is fixed too
+    except ValueError:
+        tidy = text
+    if _words(tidy) != _words(text):  # tidying only drops blank lines
+        tidy = text
+    log.write_text(tidy if tidy.endswith("\n") else tidy + "\n", encoding="utf-8")
 
 
 def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> None:
