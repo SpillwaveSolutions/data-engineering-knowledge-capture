@@ -43,6 +43,7 @@ from dekc_common import (  # noqa: E402
     iter_concept_paths,
     iter_typed_edges,
     parse_frontmatter,
+    reading_body,
     resolve_knowledge_root,
     toolchain_report,
 )
@@ -53,7 +54,7 @@ from dekc_lineage import (  # noqa: E402
     _resolve_name,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: body without the #369 edge mirror
 INDEX_NAME = "index.sqlite"
 LINEAGE_RELS = frozenset(FORWARD_FLOW + REVERSE_FLOW) | {"sql_from"}
 
@@ -283,6 +284,7 @@ def extract_dekc_edges(
 def _upsert_node(con: sqlite3.Connection, bundle: Path, rel: str, path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     fm, body = parse_frontmatter(text)
+    body = reading_body(fm, body)
     title = str(fm.get("title") or path.stem)
     description = str(fm.get("description") or "")
     status = str(fm.get("status") or "")

@@ -3,16 +3,21 @@ type: SqlArtifact
 title: order_daily (SQL)
 description: Discovered SQL from gold/marts/order_daily.sql
 dialect: sql
-tags: [sql, dekc]
+tags:
+  - sql
+  - dekc
 timestamp: "2026-08-09T10:28:10Z"
-status: active
-verified: false
-generated: true
+status: stable
 wiki_key: sql-order-daily
 truth_state: current
 links:
-- target: /queries/order-daily.md
-  rel: implements
+  - target: /queries/order-daily.md
+    to: /queries/order-daily.md
+    rel: implements
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: false
 ---
 
 # order_daily (SQL)
@@ -27,3 +32,7 @@ SELECT
 FROM silver.orders
 GROUP BY 1, 2;
 ```
+
+## Related
+
+- implements: [order-daily](/queries/order-daily.md)

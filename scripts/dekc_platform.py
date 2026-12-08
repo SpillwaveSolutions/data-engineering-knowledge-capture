@@ -14,15 +14,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
     LAYER_ORDER,
-    add_typed_link,
+    add_edge,
     append_log,
     attach_identity,
     capture_truth_state,
     capture_verified,
     concept_ref,
-    dump_frontmatter,
     ensure_bundle,
-    parse_frontmatter,
     path_for_type,
     refresh_catalog_index,
     resolve_concept_ref,
@@ -36,12 +34,7 @@ from dekc_common import (  # noqa: E402
 
 
 def _patch(bundle: Path, src: str, dst: str, rel: str) -> None:
-    path = bundle / src.lstrip("/")
-    if not path.is_file():
-        return
-    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    add_typed_link(fm, dst, rel)
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+    add_edge(bundle / src.lstrip("/"), dst, rel)
 
 
 def _stamp(fm: dict[str, Any], *, verified: bool | None = None, truth_state: str = "", evidence: bool = False, **identity: Any) -> dict[str, Any]:

@@ -26,6 +26,7 @@ from dekc_common import (  # noqa: E402
     is_concept_path,
     iter_concept_paths,
     parse_frontmatter,
+    reading_body,
     resolve_knowledge_root,
     rg_list_files,
 )
@@ -117,6 +118,7 @@ def search(
         except (OSError, UnicodeDecodeError):
             continue
         fm, body = parse_frontmatter(text)
+        body = reading_body(fm, body)
         ctype = str(fm.get("type") or "Unknown")
         if type_filter and ctype.lower() not in type_filter:
             continue

@@ -22,6 +22,7 @@ from dekc_common import (  # noqa: E402
     iter_typed_edges,
     list_concepts,
     parse_frontmatter,
+    reading_body,
     path_for_type,
     refresh_catalog_index,
     resolve_knowledge_root,
@@ -79,7 +80,7 @@ def load_map(bundle: Path) -> dict[str, tuple[dict, str]]:
     out = {}
     for path, fm, body in list_concepts(bundle):
         rel = "/" + path.relative_to(bundle).as_posix()
-        out[rel] = (fm, body)
+        out[rel] = (fm, reading_body(fm, body))
     return out
 
 
@@ -88,7 +89,8 @@ def _parse_rel(bundle: Path, rel: str) -> tuple[dict, str]:
     if not fp.is_file():
         return {}, ""
     try:
-        return parse_frontmatter(fp.read_text(encoding="utf-8"))
+        fm, body = parse_frontmatter(fp.read_text(encoding="utf-8"))
+        return fm, reading_body(fm, body)
     except (OSError, UnicodeDecodeError):
         return {}, ""
 

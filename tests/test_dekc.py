@@ -603,7 +603,7 @@ class TestRequiredIdentity(unittest.TestCase):
             path = repo / "knowledge" / "tables" / "silver-orders.md"
             self.assertTrue(path.is_file())
             fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-            self.assertEqual(fm.get("author"), "claude-code/lumenfield-detector")
+            self.assertEqual(fm["generated"]["by"], "claude-code/lumenfield-detector")  # OKF v0.3, #365
             events = [
                 p
                 for p in (repo / "knowledge" / "write-events").glob("*.md")

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextvars
-import hashlib
 import json
 import os
 import re
@@ -19,9 +18,29 @@ import secrets
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared OKF v0.3 helpers, copied byte for byte from second-brain-core
+# (okf-v03/migrate-offer @ 930c45c). Do not edit them here.
+from okf_edges import mirror_body, strip_mirror, transition_links  # noqa: E402
+from okf_lifecycle import RECORD_KEY, write_status  # noqa: E402
+from okf_v03 import dump_frontmatter as _dump_v03  # noqa: E402
+
+# OKF v0.3 trust and lifecycle (planning-board #365, #366).
+# A capture that read SQL, columns or a source URI checked the asset itself.
+# That is a machine check, so it is recorded under this actor, never under
+# the session's own (possibly human:) identity.
+EVIDENCE_ACTOR = "dekc-evidence/1"
+# Writes with no claimed identity (bundle scaffolding) are by this actor.
+SCAFFOLD_ACTOR = "dekc-init/1"
+# Walk and grade run outcomes are not lifecycle words. They move here.
+RUN_KEY = "x-dekc-run"
+MIGRATION_ACTOR = "okf-migrate/0.3"
+RUN_WORDS = ("completed", "failed")
+_MEANING_SKIP = {"generated", "verified", "timestamp", "author"}
 
 CATALOGS = (
     "sources",
@@ -566,6 +585,12 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
             if isinstance(top, list) and indent <= top_ind:
                 stack.pop()
                 continue
+            # A nested map ends at a key no deeper than its own key. Without
+            # this, `generated: {by, at}` in block style swallowed every
+            # later top-level key (OKF v0.3 trust shapes, #365).
+            if isinstance(top, dict) and top_ind >= 0 and indent <= top_ind:
+                stack.pop()
+                continue
             if top_ind > indent:
                 stack.pop()
                 continue
@@ -754,80 +779,20 @@ def resolve_concept_ref(
 
 
 def dump_frontmatter(fm: dict[str, Any]) -> str:
+    """YAML-safe frontmatter (OKF v0.3 section 4, #363), via the shared writer."""
     # Fail closed on corrupted description maps (#26): never write a nested
     # description back out and swallow timestamp/rel/status.
     safe = dict(fm)
     desc = safe.get("description")
     if desc is not None and not isinstance(desc, str):
         safe["description"] = as_text(desc)
-    lines = ["---"]
-    for key, value in safe.items():
-        lines.append(_yaml_line(key, value, 0))
-    lines.append("---")
-    return "\n".join(lines) + "\n"
+    return _dump_v03(safe)
 
 
-def _yaml_line(key: str, value: Any, indent: int) -> str:
-    pad = "  " * indent
-    if isinstance(value, bool):
-        return f"{pad}{key}: {'true' if value else 'false'}"
-    if value is None:
-        return f"{pad}{key}: null"
-    if isinstance(value, (int, float)):
-        return f"{pad}{key}: {value}"
-    if isinstance(value, str):
-        if value == "" or any(c in value for c in ":#{}[]&*!|>%@`\'\"\n") or value.lower() in (
-            "true",
-            "false",
-            "null",
-        ):
-            esc = value.replace("\\", "\\\\").replace('"', '\\"')
-            return f'{pad}{key}: "{esc}"'
-        return f"{pad}{key}: {value}"
-    if isinstance(value, list):
-        if not value:
-            return f"{pad}{key}: []"
-        if all(isinstance(x, str) for x in value) and len(value) <= 8 and all(
-            len(x) < 40 and not any(c in x for c in ":#[]{}") for x in value
-        ):
-            return f"{pad}{key}: [{', '.join(value)}]"
-        out = [f"{pad}{key}:"]
-        for item in value:
-            if isinstance(item, dict):
-                first = True
-                for ik, iv in item.items():
-                    if first:
-                        line = _yaml_line(ik, iv, indent + 1)
-                        stripped = line[len(pad) + 2 :] if line.startswith(pad + "  ") else line.lstrip()
-                        out.append(f"{pad}- {stripped}")
-                        first = False
-                    else:
-                        out.append(_yaml_line(ik, iv, indent + 1))
-            else:
-                out.append(f"{pad}- {_scalar_dump(item)}")
-        return "\n".join(out)
-    if isinstance(value, dict):
-        if not value:
-            return f"{pad}{key}: {{}}"
-        out = [f"{pad}{key}:"]
-        for ik, iv in value.items():
-            out.append(_yaml_line(ik, iv, indent + 1))
-        return "\n".join(out)
-    return f"{pad}{key}: {value}"
 
 
-def _scalar_dump(v: Any) -> str:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if v is None:
-        return "null"
-    if isinstance(v, (int, float)):
-        return str(v)
-    s = str(v)
-    if any(c in s for c in ":#{}[]&*!|>%@`\'\"\n") or s.lower() in ("true", "false", "null"):
-        esc = s.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{esc}"'
-    return s
+
+
 
 
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
@@ -869,6 +834,109 @@ def unique_rel_path(bundle: Path, rel_path: str, frontmatter: dict[str, Any]) ->
     return candidate
 
 
+def _moment(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        text += "T00:00:00+00:00"
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _after_events(at: str, events: list[Any]) -> str:
+    """A changed meaning makes every earlier review stale: move past the newest one."""
+    moment, latest = _moment(at), None
+    for event in events:
+        when = _moment(event.get("at")) if isinstance(event, dict) else None
+        if when is not None and (latest is None or when > latest):
+            latest = when
+    if moment is None or latest is None or latest < moment:
+        return at
+    return (latest + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Turn a writer's legacy dict into OKF v0.3 shapes (#365, #366, #369).
+
+    The writers keep building ``timestamp``, ``author``, boolean ``generated``
+    and ``verified``, and ``status: active``. One conversion at write time
+    covers them all:
+
+    * ``generated: {by, at}``. ``by`` is the claimed author, else the
+      scaffolding actor. ``at`` is the legacy timestamp, else now.
+    * ``verified: true`` becomes an event by ``EVIDENCE_ACTOR``, never a
+      ``human:`` one. Earlier events in ``previous`` are kept as history.
+    * ``status`` maps to draft, stable or deprecated. A record word other
+      than ``active`` stays under ``x-sbc-record``. Run outcomes move to
+      ``x-dekc-run``. An unknown word raises: callers must not guess.
+    * Each link carries ``target`` and ``to`` for one release.
+    * ``x-`` keys of ``previous`` that the writer did not set are kept.
+    """
+    out = dict(fm)
+    previous = previous or {}
+    author = out.pop("author", None)
+    stamp = out.pop("timestamp", None)
+    generated = out.pop("generated", None)
+    verified = out.pop("verified", None)
+    word = out.get("status")
+    if isinstance(word, str) and word.strip().lower() in RUN_WORDS:
+        out["status"], out[RUN_KEY] = "stable", word
+    elif isinstance(word, str) and word:
+        status, keep = write_status(word)
+        if status is None:
+            raise ValueError(f"unknown status word {word!r}; map it before writing")
+        out["status"] = status
+        if keep:
+            out[RECORD_KEY] = keep
+    events = list(previous.get("verified") or []) if isinstance(previous.get("verified"), list) else []
+    if previous.get("verified") is True and _moment(previous.get("timestamp")):
+        # Legacy machine check, carried forward as the shared migration does.
+        events = [{"by": MIGRATION_ACTOR, "at": str(previous["timestamp"])}]
+    if isinstance(generated, dict) and generated.get("by"):
+        gen = dict(generated)
+    else:
+        at = str(stamp) if stamp else utc_now()
+        gen = {"by": str(author or SCAFFOLD_ACTOR), "at": _after_events(at, events)}
+    out["generated"] = gen
+    if isinstance(verified, list):
+        events = list(verified)
+    elif verified is True:
+        events.append({"by": EVIDENCE_ACTOR, "at": gen["at"]})
+    if events:
+        out["verified"] = events
+    for key, value in previous.items():
+        if str(key).startswith("x-") and key not in out:
+            out[key] = value
+    if isinstance(out.get("links"), list):
+        out["links"] = transition_links(out["links"])
+    return out
+
+
+def _meaning(fm: dict[str, Any], body: str) -> str:
+    kept = {k: v for k, v in fm.items() if k not in _MEANING_SKIP and not str(k).startswith("x-")}
+    return json.dumps(kept, sort_keys=True, default=str) + "\n" + body.strip()
+
+
+def reading_body(fm: dict[str, Any], body: str) -> str:
+    """Body without the generated ``## Related`` edge mirror (#369).
+
+    The mirror repeats ``links`` for OKF-only readers. Search, the index and
+    packs already read ``links``, so they read the body without it: scores
+    and pack tokens stay as they were before the mirror.
+    """
+    return strip_mirror(body, fm.get("links"))
+
+
+def save_concept(path: Path, fm: dict[str, Any], body: str) -> None:
+    """Rewrite one concept in v0.3 shapes, with a body link per typed edge (#369)."""
+    if isinstance(fm.get("links"), list):
+        fm = {**fm, "links": transition_links(fm["links"])}
+        body, _ = mirror_body(body, fm["links"])
+    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+
+
 def write_concept(
     bundle: Path,
     rel_path: str,
@@ -877,30 +945,40 @@ def write_concept(
     *,
     force: bool = False,
 ) -> tuple[Path, str]:
+    """Write one concept in OKF v0.3 shapes.
+
+    Save trap (#365): saving the same meaning again keeps ``generated.at``,
+    so a recorded review stays current. A changed meaning moves it past
+    every earlier review, which then reads as history.
+    """
     path = bundle / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
     stable = frontmatter.pop("stable_timestamp", False)
-    if path.is_file() and not force:
+    old_fm: dict[str, Any] = {}
+    old_body = None
+    if path.is_file():
         old_fm, old_body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        for keep in ("timestamp", "wiki_key"):
-            if keep in old_fm and keep in frontmatter and stable:
-                frontmatter[keep] = old_fm[keep]
-
-        def fingerprint(fm: dict[str, Any], b: str) -> str:
-            copy = {k: v for k, v in fm.items() if k != "timestamp"}
-            raw = json.dumps(copy, sort_keys=True, default=str) + "\n" + b.strip()
-            return hashlib.sha256(raw.encode()).hexdigest()
-
-        if fingerprint(old_fm, old_body) == fingerprint(frontmatter, body):
+        if stable and "wiki_key" in old_fm and "wiki_key" in frontmatter:
+            frontmatter["wiki_key"] = old_fm["wiki_key"]
+    fm = to_v03(frontmatter, old_fm)
+    links = fm.get("links") if isinstance(fm.get("links"), list) else []
+    body, _ = mirror_body(body, links)
+    if old_body is None:
+        save_concept(path, fm, body)
+        return path, "created"
+    if not force:
+        try:
+            old_v03 = to_v03(old_fm)
+        except ValueError:
+            old_v03 = old_fm
+        if _meaning(old_v03, old_body) == _meaning(fm, body):
             return path, "skipped"
-        if stable and "timestamp" in old_fm:
-            frontmatter["timestamp"] = old_fm["timestamp"]
-        fm = {k: v for k, v in frontmatter.items()}
-        path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
-        return path, "updated"
-    fm = {k: v for k, v in frontmatter.items()}
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
-    return path, "created"
+        old_gen = old_fm.get("generated")
+        old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
+        if stable and old_at:
+            fm["generated"]["at"] = _after_events(str(old_at), fm.get("verified") or [])
+    save_concept(path, fm, body)
+    return path, "updated"
 
 
 _AUTHOR: contextvars.ContextVar[str] = contextvars.ContextVar("dekc_author", default="")
@@ -995,6 +1073,27 @@ def write_knowledge(
     return path, action
 
 
+def add_edge(path: Path, target: str, rel: str, *, author: str | None = None) -> bool:
+    """Add one typed edge to an existing concept and save it in v0.3 shapes.
+
+    A new edge changes the meaning, so ``generated`` moves to now under the
+    claimed author (else the previous one). Returns False when the edge was
+    already there; the file is then left as it is.
+    """
+    if not path.is_file():
+        return False
+    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    before = list(fm.get("links") or [])
+    add_typed_link(fm, target, rel)
+    if fm.get("links") == before:
+        return False
+    old_gen = fm.get("generated") if isinstance(fm.get("generated"), dict) else {}
+    fresh = {k: v for k, v in fm.items() if k not in _MEANING_SKIP}
+    fresh["author"] = (author or "").strip() or _AUTHOR.get() or old_gen.get("by") or SCAFFOLD_ACTOR
+    save_concept(path, to_v03(fresh, fm), body)
+    return True
+
+
 def add_typed_link(fm: dict[str, Any], target: str, rel: str) -> dict[str, Any]:
     links = list(fm.get("links") or [])
     target = target if target.startswith("/") else f"/{target.lstrip('/')}"
@@ -1006,22 +1105,36 @@ def add_typed_link(fm: dict[str, Any], target: str, rel: str) -> dict[str, Any]:
     return fm
 
 
+LEGACY_KEY = "x-sbc-legacy"
+
+
+def legacy_comment(meta: dict[str, Any]) -> str:
+    """Old index or log frontmatter, kept whole in one trailing comment.
+
+    Same line the shared migration writes (second-brain-core okf_migrate.py,
+    #364), so a DEKC rewrite and a migration leave the same page.
+    """
+    data = json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str).replace("--", "-\\u002d")
+    return f"<!-- {LEGACY_KEY}: {data} -->"
+
+
+def _first_heading(body: str) -> str | None:
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return None
+
+
 def ensure_catalog_index(bundle: Path, catalog: str, title: str | None = None) -> Path:
+    """Catalog page below the bundle root: no frontmatter (OKF v0.3 section 8, #364)."""
     cat_dir = bundle / catalog
     cat_dir.mkdir(parents=True, exist_ok=True)
     index = cat_dir / "index.md"
     if index.is_file():
         return index
     t = title or catalog.replace("-", " ").title()
-    fm = {
-        "type": "Catalog",
-        "title": t,
-        "description": f"Catalog of {t.lower()} concepts",
-        "timestamp": utc_now(),
-        "tags": ["catalog", catalog, "dekc"],
-    }
-    body = f"# {t}\n\nConcepts in this catalog:\n\n_None yet._\n"
-    index.write_text(dump_frontmatter(fm) + "\n" + body, encoding="utf-8")
+    body = f"# {t}\n\nCatalog of {t.lower()} concepts\n\nConcepts in this catalog:\n\n_None yet._\n"
+    index.write_text(body, encoding="utf-8")
     return index
 
 
@@ -1062,10 +1175,16 @@ def refresh_catalog_index(bundle: Path, catalog: str) -> None:
         return
     ensure_catalog_index(bundle, catalog)
     index = cat_dir / "index.md"
-    fm, _ = parse_frontmatter(index.read_text(encoding="utf-8"))
-    title = fm.get("title") or catalog.replace("-", " ").title()
-    fm["timestamp"] = fm.get("timestamp") or utc_now()
-    fm.setdefault("type", "Catalog")
+    text = index.read_text(encoding="utf-8")
+    fm, old_body = parse_frontmatter(text)
+    title = fm.get("title") or _first_heading(old_body) or catalog.replace("-", " ").title()
+    description = fm.get("description") or f"Catalog of {str(title).lower()} concepts"
+    keep = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", old_body, re.M)
+    if fm:
+        # A legacy page: its frontmatter moves, whole, into the comment (#364).
+        if keep:
+            raise ValueError(f"{index}: legacy frontmatter and an {LEGACY_KEY} comment; fix by hand")
+        keep = [legacy_comment(fm)]
     entries = []
     for p in sorted(cat_dir.glob("*.md")):
         if p.name == "index.md":
@@ -1083,28 +1202,60 @@ def refresh_catalog_index(bundle: Path, catalog: str) -> None:
             f" · {layer}" if layer and catalog not in _SAC_SHARED_CATALOGS else ""
         )
         entries.append(f"- [{label}](/{catalog}/{p.name}){suffix}")
-    body = f"# {title}\n\nConcepts in this catalog:\n\n"
+    body = f"# {title}\n\n{description}\n\nConcepts in this catalog:\n\n"
     body += "\n".join(entries) + ("\n" if entries else "_None yet._\n")
-    index.write_text(dump_frontmatter(fm) + "\n" + body, encoding="utf-8")
+    if keep:
+        body += "\n" + "\n".join(keep) + "\n"
+    if body != text:
+        index.write_text(body, encoding="utf-8")
+
+
+_DAY = re.compile(r"^## (\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
+
+
+def upgrade_log(text: str) -> str:
+    """Legacy log.md to OKF v0.3 section 9: no frontmatter, newest date first.
+
+    Every line is kept. The old frontmatter goes into the trailing comment.
+    Lines before the first date heading stay on top.
+    """
+    fm, body = parse_frontmatter(text)
+    comments = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", body, re.M)
+    body = re.sub(rf"^<!-- {LEGACY_KEY}: .* -->\n?", "", body, flags=re.M)
+    if fm:
+        if comments:
+            raise ValueError(f"log.md: legacy frontmatter and an {LEGACY_KEY} comment; fix by hand")
+        comments = [legacy_comment(fm)]
+    starts = [m.start() for m in _DAY.finditer(body)]
+    head = body[: starts[0]] if starts else body
+    sections = [body[a:b] for a, b in zip(starts, starts[1:] + [len(body)])]
+    sections.sort(key=lambda sec: _DAY.match(sec).group(1), reverse=True)  # stable for equal days
+    head = head.strip("\n") or "# Change log"
+    if not head.lstrip().startswith("# ") and not head.startswith("# "):
+        head = "# Change log\n\n" + head
+    out = head + "\n\n" + "\n\n".join(sec.strip("\n") for sec in sections)
+    out = out.rstrip("\n") + "\n"
+    if comments:
+        out += "\n" + "\n".join(comments) + "\n"
+    return out
 
 
 def append_log(bundle: Path, message: str) -> None:
+    """Add an entry under today's heading. Newest date first (OKF v0.3 section 9)."""
     log = bundle / "log.md"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    entry = f"- {utc_now()}: {message}\n"
-    if not log.is_file():
-        log.write_text(
-            f"---\ntitle: Change log\ndescription: DEKC knowledge bundle log\ntimestamp: {utc_now()}\ntags: [dekc, log]\n---\n\n# Change log\n\n## {today}\n\n{entry}",
-            encoding="utf-8",
-        )
-        return
-    text = log.read_text(encoding="utf-8")
-    heading = f"## {today}"
-    if heading in text:
-        text = text.replace(heading + "\n", heading + "\n\n" + entry, 1)
-        text = re.sub(r"\n{3,}", "\n\n", text)
+    entry = f"- {utc_now()}: {message}"
+    text = log.read_text(encoding="utf-8") if log.is_file() else "# Change log\n"
+    text = upgrade_log(text)
+    found = re.search(rf"^## {today}[ \t]*$", text, re.M)
+    if found:
+        cut = found.end()
+        text = f"{text[:cut]}\n\n{entry}\n\n{text[cut:].lstrip(chr(10))}"
     else:
-        text = text.rstrip() + f"\n\n{heading}\n\n{entry}"
+        first = _DAY.search(text) or re.search(rf"^<!-- {LEGACY_KEY}: ", text, re.M)
+        cut = first.start() if first else len(text)
+        text = f"{text[:cut].rstrip(chr(10))}\n\n## {today}\n\n{entry}\n\n{text[cut:]}"
+    text = re.sub(r"\n{3,}", "\n\n", text)
     log.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
 
 
@@ -1136,14 +1287,15 @@ def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> No
         catalogs_md = "\n".join(
             f"- [{c.replace('-', ' ').title()}](/{c}/index.md)" for c in CATALOGS if c != "packs"
         )
-        content = f"""---
-okf_version: "0.2"
-title: {title}
-description: Data Engineering Knowledge Capture bundle — schemas, lineage, medallion layers, semantic models, and business glossary as an OKF graph. Depends on PKC + OKF.
-timestamp: {utc_now()}
-tags: [dekc, pkc, okf, data-engineering, medallion]
-depends_on: [project-knowledge-capture, okf-graph-eng]
----
+        root_fm = {
+            "okf_version": "0.3",
+            "title": title,
+            "description": "Data Engineering Knowledge Capture bundle — schemas, lineage, medallion layers, semantic models, and business glossary as an OKF graph. Depends on PKC + OKF.",
+            "tags": ["dekc", "pkc", "okf", "data-engineering", "medallion"],
+            "depends_on": ["project-knowledge-capture", "okf-graph-eng"],
+        }
+        # A new bundle is written by v0.3 writers only, so it declares 0.3 (#368).
+        content = dump_frontmatter(root_fm) + f"""
 
 # {title}
 

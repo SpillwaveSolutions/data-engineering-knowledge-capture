@@ -4,17 +4,29 @@ title: Executive Revenue Wireframe
 description: PlantUML salt wireframe for exec revenue dashboard
 diagram_kind: wireframe
 language: plantuml
-tags: [diagram, wireframe, plantuml, dekc, wireframe]
+tags:
+  - diagram
+  - wireframe
+  - plantuml
+  - dekc
+  - wireframe
 timestamp: "2026-08-09T12:22:18Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: wireframe-wireframe-executive-revenue-wireframe
 truth_state: current
-subjects: [/dashboards/executive-revenue.md]
+subjects:
+  - /dashboards/executive-revenue.md
 links:
-- target: /dashboards/executive-revenue.md
-  rel: wireframes
+  - target: /dashboards/executive-revenue.md
+    to: /dashboards/executive-revenue.md
+    rel: wireframes
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T12:22:18Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # Executive Revenue Wireframe
