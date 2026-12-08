@@ -21,10 +21,25 @@ jobs:
 
       - run: python3 tests/test_source_recall.py
 
+      # OKF v0.3 (planning-board #391). PyYAML is what OKF's validator and the
+      # shared migration read with. The migration is second-brain-core's own
+      # okf_migrate.py at the pinned head it was reviewed at; DEKC does not
+      # fork it. Move the pin when second-brain-core v0.3 is released.
+      - name: OKF v0.3 writers, readers and migration
+        env:
+          SBC_SHA: 930c45c9772a4fd2bcc1477d9c1b6ae0050de563
+        run: |
+          pip install pyyaml
+          git init --quiet "$RUNNER_TEMP/sbc"
+          git -C "$RUNNER_TEMP/sbc" fetch --quiet --depth 1 https://github.com/SpillwaveSolutions/second-brain-core.git "$SBC_SHA"
+          git -C "$RUNNER_TEMP/sbc" checkout --quiet FETCH_HEAD
+          SBC_ROOT="$RUNNER_TEMP/sbc" python3 tests/test_okf_v03.py
+          python3 tests/test_fabric_walk_fixes.py
+
       # Glob, not a list. The hand-maintained list drifted whenever a new
       # dekc_*.py landed. PKC 0.9.0 made the same change.
       - name: Compile scripts
-        run: python3 -m py_compile scripts/dekc_*.py scripts/brain_session.py
+        run: python3 -m py_compile scripts/dekc_*.py scripts/okf_*.py scripts/brain_session.py
 
       - name: Validate + doctor sample-knowledge
         run: |
