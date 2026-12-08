@@ -25,7 +25,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Shared OKF v0.3 helpers, copied byte for byte from second-brain-core
 # (okf-v03/migrate-offer @ 930c45c). Do not edit them here.
-from okf_edges import mirror_body, strip_mirror, transition_links  # noqa: E402
+from okf_edges import edge_target, mirror_body, strip_mirror, transition_links  # noqa: E402
 from okf_lifecycle import RECORD_KEY, write_status  # noqa: E402
 from okf_v03 import dump_frontmatter as _dump_v03  # noqa: E402
 
@@ -40,6 +40,8 @@ SCAFFOLD_ACTOR = "dekc-init/1"
 RUN_KEY = "x-dekc-run"
 MIGRATION_ACTOR = "okf-migrate/0.3"
 RUN_WORDS = ("completed", "failed")
+# The only concepts whose status word is a run outcome: walk and grade receipts.
+RUN_RECEIPT_ROLES = ("data-lake-walker", "dekc_grade_automated")
 _MEANING_SKIP = {"generated", "verified", "timestamp", "author"}
 
 CATALOGS = (
@@ -335,7 +337,7 @@ def iter_typed_edges(fm: dict[str, Any]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for link in fm.get("links") or []:
         if isinstance(link, dict):
-            tgt = link.get("target") or ""
+            tgt = edge_target(link) or ""
             if tgt:
                 out.append((tgt, link.get("rel") or "related_to"))
         elif isinstance(link, str) and link:
@@ -519,7 +521,7 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
                 i += 1
                 continue
 
-            if ":" in item and not item.startswith("{"):
+            if ":" in item and not item.startswith(("{", '"', "'")):
                 k, _, v = item.partition(":")
                 k, v = k.strip(), v.strip()
                 style = _is_block_scalar(v)
@@ -789,12 +791,6 @@ def dump_frontmatter(fm: dict[str, Any]) -> str:
     return _dump_v03(safe)
 
 
-
-
-
-
-
-
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 
 
@@ -857,6 +853,11 @@ def _after_events(at: str, events: list[Any]) -> str:
     return (latest + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def is_run_receipt(fm: dict[str, Any]) -> bool:
+    """A walk or grade receipt: the one place where completed/failed is a run outcome."""
+    return fm.get("type") == "AgentNode" and fm.get("role") in RUN_RECEIPT_ROLES
+
+
 def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
     """Turn a writer's legacy dict into OKF v0.3 shapes (#365, #366, #369).
 
@@ -882,6 +883,8 @@ def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[s
     verified = out.pop("verified", None)
     word = out.get("status")
     if isinstance(word, str) and word.strip().lower() in RUN_WORDS:
+        if not is_run_receipt(out):
+            raise ValueError(f"status {word!r} on a concept that is not a walk or grade receipt")
         out["status"], out[RUN_KEY] = "stable", word
     elif isinstance(word, str) and word:
         status, keep = write_status(word)
@@ -949,7 +952,9 @@ def write_concept(
 
     Save trap (#365): saving the same meaning again keeps ``generated.at``,
     so a recorded review stays current. A changed meaning moves it past
-    every earlier review, which then reads as history.
+    every earlier review, which then reads as history. That holds for forced
+    writes too. A new ``verified: true`` check is stamped last, at the final
+    ``generated.at``, so it is current when it is written.
     """
     path = bundle / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -960,25 +965,30 @@ def write_concept(
         old_fm, old_body = parse_frontmatter(path.read_text(encoding="utf-8"))
         if stable and "wiki_key" in old_fm and "wiki_key" in frontmatter:
             frontmatter["wiki_key"] = old_fm["wiki_key"]
-    fm = to_v03(frontmatter, old_fm)
+    fresh_check = frontmatter.get("verified") is True
+    fm = to_v03({k: v for k, v in frontmatter.items() if not (k == "verified" and fresh_check)}, old_fm)
     links = fm.get("links") if isinstance(fm.get("links"), list) else []
     body, _ = mirror_body(body, links)
-    if old_body is None:
-        save_concept(path, fm, body)
-        return path, "created"
-    if not force:
+    action = "created"
+    if old_body is not None:
+        action = "updated"
         try:
             old_v03 = to_v03(old_fm)
         except ValueError:
             old_v03 = old_fm
-        if _meaning(old_v03, old_body) == _meaning(fm, body):
+        if _meaning(old_v03, old_body) != _meaning(fm, body):
+            old_gen = old_fm.get("generated")
+            old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
+            base = str(old_at) if stable and old_at else fm["generated"]["at"]
+            fm["generated"]["at"] = _after_events(base, fm.get("verified") or [])
+        elif not force:
             return path, "skipped"
-        old_gen = old_fm.get("generated")
-        old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
-        if stable and old_at:
-            fm["generated"]["at"] = _after_events(str(old_at), fm.get("verified") or [])
+        elif isinstance(old_v03.get("generated"), dict) and old_v03["generated"].get("at"):
+            fm["generated"]["at"] = old_v03["generated"]["at"]
+    if fresh_check:
+        fm["verified"] = list(fm.get("verified") or []) + [{"by": EVIDENCE_ACTOR, "at": fm["generated"]["at"]}]
     save_concept(path, fm, body)
-    return path, "updated"
+    return path, action
 
 
 _AUTHOR: contextvars.ContextVar[str] = contextvars.ContextVar("dekc_author", default="")
@@ -1098,7 +1108,7 @@ def add_typed_link(fm: dict[str, Any], target: str, rel: str) -> dict[str, Any]:
     links = list(fm.get("links") or [])
     target = target if target.startswith("/") else f"/{target.lstrip('/')}"
     for link in links:
-        if isinstance(link, dict) and link.get("target") == target and link.get("rel") == rel:
+        if isinstance(link, dict) and edge_target(link) == target and link.get("rel") == rel:
             return fm
     links.append({"target": target, "rel": rel})
     fm["links"] = links
@@ -1164,23 +1174,35 @@ def _escape_link_label(label: Any) -> str:
 
 
 def refresh_catalog_index(bundle: Path, catalog: str) -> None:
+    """Rewrite one catalog page. A legacy page keeps its legacy shape: only
+    ``/dekc-migrate`` converts it (#364), after the user says yes."""
+    found = render_catalog_index(bundle, catalog)
+    if found and found[1] != found[2]:
+        found[0].write_text(found[2], encoding="utf-8")
+
+
+def render_catalog_index(bundle: Path, catalog: str, *, upgrade: bool = False) -> tuple[Path, str, str] | None:
+    """(page, text now, text to write), in memory. ``upgrade`` converts a legacy
+    page to v0.3; it raises ValueError when the page cannot convert safely."""
     # Refuse catalogs this plugin does not declare, so an outside caller cannot
     # drive this renderer over a sibling plugin's catalog. Note this alone does
     # NOT stabilise a shared bundle -- for a catalog two plugins both declare it
     # passes in both. That is what the annotation scoping below is for.
     if catalog not in CATALOGS:
-        return
+        return None
     cat_dir = bundle / catalog
     if not cat_dir.is_dir():
-        return
-    ensure_catalog_index(bundle, catalog)
+        return None
     index = cat_dir / "index.md"
+    if not index.is_file():
+        ensure_catalog_index(bundle, catalog)
     text = index.read_text(encoding="utf-8")
     fm, old_body = parse_frontmatter(text)
+    legacy = bool(fm) and not upgrade
     title = fm.get("title") or _first_heading(old_body) or catalog.replace("-", " ").title()
     description = fm.get("description") or f"Catalog of {str(title).lower()} concepts"
     keep = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", old_body, re.M)
-    if fm:
+    if fm and not legacy:
         # A legacy page: its frontmatter moves, whole, into the comment (#364).
         if keep:
             raise ValueError(f"{index}: legacy frontmatter and an {LEGACY_KEY} comment; fix by hand")
@@ -1202,12 +1224,13 @@ def refresh_catalog_index(bundle: Path, catalog: str) -> None:
             f" · {layer}" if layer and catalog not in _SAC_SHARED_CATALOGS else ""
         )
         entries.append(f"- [{label}](/{catalog}/{p.name}){suffix}")
-    body = f"# {title}\n\n{description}\n\nConcepts in this catalog:\n\n"
-    body += "\n".join(entries) + ("\n" if entries else "_None yet._\n")
+    listing = "\n".join(entries) + ("\n" if entries else "_None yet._\n")
+    if legacy:
+        return index, text, dump_frontmatter(fm) + f"\n# {title}\n\nConcepts in this catalog:\n\n" + listing
+    body = f"# {title}\n\n{description}\n\nConcepts in this catalog:\n\n" + listing
     if keep:
         body += "\n" + "\n".join(keep) + "\n"
-    if body != text:
-        index.write_text(body, encoding="utf-8")
+    return index, text, body
 
 
 _DAY = re.compile(r"^## (\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
@@ -1246,7 +1269,16 @@ def append_log(bundle: Path, message: str) -> None:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     entry = f"- {utc_now()}: {message}"
     text = log.read_text(encoding="utf-8") if log.is_file() else "# Change log\n"
-    text = upgrade_log(text)
+    if text.startswith("---"):
+        # A legacy log keeps its shape and order until /dekc-migrate (#364).
+        heading = f"## {today}"
+        if re.search(rf"^{heading}[ \t]*$", text, re.M):
+            text = re.sub(rf"^{heading}[ \t]*\n", f"{heading}\n\n{entry}\n", text, count=1, flags=re.M)
+            text = re.sub(r"\n{3,}", "\n\n", text)
+        else:
+            text = text.rstrip() + f"\n\n{heading}\n\n{entry}\n"
+        log.write_text(text, encoding="utf-8")
+        return
     found = re.search(rf"^## {today}[ \t]*$", text, re.M)
     if found:
         cut = found.end()
@@ -1260,6 +1292,9 @@ def append_log(bundle: Path, message: str) -> None:
 
 
 def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> None:
+    # Only an empty folder declares 0.3 at once. A folder that already holds
+    # pages declares it after /dekc-migrate validates them (#368).
+    empty = not bundle.is_dir() or not any(bundle.rglob("*.md"))
     bundle.mkdir(parents=True, exist_ok=True)
     for catalog in CATALOGS:
         ensure_catalog_index(bundle, catalog)
@@ -1288,13 +1323,13 @@ def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> No
             f"- [{c.replace('-', ' ').title()}](/{c}/index.md)" for c in CATALOGS if c != "packs"
         )
         root_fm = {
-            "okf_version": "0.3",
+            "okf_version": "0.3" if empty else "0.2",
             "title": title,
             "description": "Data Engineering Knowledge Capture bundle — schemas, lineage, medallion layers, semantic models, and business glossary as an OKF graph. Depends on PKC + OKF.",
             "tags": ["dekc", "pkc", "okf", "data-engineering", "medallion"],
             "depends_on": ["project-knowledge-capture", "okf-graph-eng"],
         }
-        # A new bundle is written by v0.3 writers only, so it declares 0.3 (#368).
+        # An empty bundle is written by v0.3 writers only, so it declares 0.3 (#368).
         content = dump_frontmatter(root_fm) + f"""
 
 # {title}
@@ -1516,10 +1551,11 @@ def list_concepts(
             if not (fm_tags & tag_set):
                 continue
         if since:
-            ts = str(fm.get("timestamp") or "")
+            gen = fm.get("generated")
+            ts = str((gen.get("at") if isinstance(gen, dict) else None) or fm.get("timestamp") or "")
             if ts < since:
                 continue
-        out.append((path, fm, body))
+        out.append((path, fm, reading_body(fm, body)))
     return out
 
 

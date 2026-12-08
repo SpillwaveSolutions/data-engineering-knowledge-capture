@@ -49,8 +49,9 @@ from dekc_common import (  # noqa: E402
     CATALOGS,
     RUN_KEY,
     RUN_WORDS,
+    is_run_receipt,
     parse_frontmatter,
-    refresh_catalog_index,
+    render_catalog_index,
     upgrade_log,
 )
 
@@ -61,19 +62,20 @@ _STATUS_LINE = re.compile(r"^status:[ \t]*(\S+)[ \t]*$", re.M)
 _VERSION_LINE = re.compile(r"^okf_version:.*$", re.M)
 
 
-_ENTRY = re.compile(r"^- \[.*\]\((/[^)\s]+)\)(?: · \S+)?$")
+_ENTRY = re.compile(r"^(- \[.*\]\(/[^)\s]+\))(?: · \S+)?$")
 
 
 def _lines(text: str) -> Counter:
-    """Non-blank lines. A catalog entry counts by its target: the renderer
-    drops the layer note on catalogs a sibling plugin shares, and that note
-    is derived from the concept's own ``layer``, so no fact is lost."""
+    """Non-blank lines. A catalog entry counts with its label and target, so a
+    changed label is a lost line. Only the layer note may go: the renderer drops
+    it on catalogs a sibling plugin shares, and it comes from the concept's own
+    ``layer``, so no fact is lost."""
     out = Counter()
     for line in text.splitlines():
         line = line.strip()
         if line:
             m = _ENTRY.match(line)
-            out[("entry", m.group(1)) if m else line] += 1
+            out[m.group(1) if m else line] += 1
     return out
 
 
@@ -82,86 +84,84 @@ def _body_lines(text: str) -> Counter:
     return _lines(body)
 
 
-def _prepare_index(bundle: Path, catalog: str) -> dict | None:
+def _plan_index(bundle: Path, catalog: str) -> tuple[dict, Path, str] | None:
     index = bundle / catalog / "index.md"
-    if not index.is_file():
+    if not index.is_file() or not index.read_text(encoding="utf-8").startswith("---"):
         return None
-    before = index.read_text(encoding="utf-8")
-    if not before.startswith("---"):
+    rel = f"{catalog}/index.md"
+    try:
+        found = render_catalog_index(bundle, catalog, upgrade=True)
+    except ValueError as exc:
+        return {"path": rel, "held": str(exc)}, index, ""
+    if found is None:
         return None
-    refresh_catalog_index(bundle, catalog)
-    after = index.read_text(encoding="utf-8")
+    _, before, after = found
     lost = _body_lines(before) - _lines(after)
     if lost:
-        index.write_text(before, encoding="utf-8")
-        return {"path": f"{catalog}/index.md", "held": "a body line would be lost", "lines": len(lost)}
-    return {"path": f"{catalog}/index.md", "changed": True}
+        return {"path": rel, "held": "a body line would be lost", "lines": sum(lost.values())}, index, ""
+    return {"path": rel, "step": "index"}, index, after
 
 
-def _prepare_log(bundle: Path) -> dict | None:
+def _plan_log(bundle: Path) -> tuple[dict, Path, str] | None:
     log = bundle / "log.md"
     if not log.is_file():
         return None
     before = log.read_text(encoding="utf-8")
     if not before.startswith("---"):
         return None
-    after = upgrade_log(before)
+    try:
+        after = upgrade_log(before)
+    except ValueError as exc:
+        return {"path": "log.md", "held": str(exc)}, log, ""
     lost = _body_lines(before) - _lines(after)
     if lost:
-        return {"path": "log.md", "held": "a body line would be lost", "lines": len(lost)}
-    log.write_text(after, encoding="utf-8")
-    return {"path": "log.md", "changed": True}
+        return {"path": "log.md", "held": "a body line would be lost", "lines": sum(lost.values())}, log, ""
+    return {"path": "log.md", "step": "log"}, log, after
 
 
-def _prepare_run(path: Path, rel: str) -> dict | None:
+def _plan_run(path: Path, rel: str) -> tuple[dict, Path, str] | None:
     text = path.read_text(encoding="utf-8")
     fm, _ = parse_frontmatter(text)
     word = fm.get("status")
     if not (isinstance(word, str) and word.lower() in RUN_WORDS):
         return None
+    if not is_run_receipt(fm):
+        return {"path": rel, "held": f"status {word!r} on a concept that is not a walk or grade receipt"}, path, ""
     if RUN_KEY in fm:
-        return {"path": rel, "held": f"{RUN_KEY} is already set"}
-    end = text.find("\n---", 3)
-    head = text[:end]
+        return {"path": rel, "held": f"{RUN_KEY} is already set"}, path, ""
+    head = text[: text.find("\n---", 3)]
     found = list(_STATUS_LINE.finditer(head))
     if len(found) != 1 or found[0].group(1) != word:
-        return {"path": rel, "held": "status line is not one plain word"}
+        return {"path": rel, "held": "status line is not one plain word"}, path, ""
     m = found[0]
     new = text[: m.start()] + f"status: stable\n{RUN_KEY}: {word}" + text[m.end():]
     check, _ = parse_frontmatter(new)
-    want = {**fm, "status": "stable", RUN_KEY: word}
-    if check != want:
-        return {"path": rel, "held": "frontmatter would not read back the same"}
-    path.write_text(new, encoding="utf-8")
-    return {"path": rel, "changed": True}
+    if check != {**fm, "status": "stable", RUN_KEY: word}:
+        return {"path": rel, "held": "frontmatter would not read back the same"}, path, ""
+    return {"path": rel, "step": "run"}, path, new
 
 
 def prepare(bundle: Path, apply: bool) -> dict:
-    """The DEKC pass. Dry run unless apply: it then writes nothing at all."""
+    """The DEKC pass. It plans every change in memory first, with the same
+    files and the same holds in a dry run and in apply. Apply then writes only
+    the planned changes; a held file is never written."""
     report: dict = {"bundle": str(bundle), "applied": apply, "changes": [], "holds": []}
-    if not apply:
-        for catalog in CATALOGS:
-            index = bundle / catalog / "index.md"
-            if index.is_file() and index.read_text(encoding="utf-8").startswith("---"):
-                report["changes"].append({"path": f"{catalog}/index.md", "step": "index"})
-        log = bundle / "log.md"
-        if log.is_file() and log.read_text(encoding="utf-8").startswith("---"):
-            report["changes"].append({"path": "log.md", "step": "log"})
-        for path in sorted(bundle.rglob("*.md")):
-            fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-            word = fm.get("status")
-            if isinstance(word, str) and word.lower() in RUN_WORDS:
-                report["changes"].append({"path": str(path.relative_to(bundle)), "step": "run"})
-        return report
-    results = [_prepare_index(bundle, c) for c in CATALOGS] + [_prepare_log(bundle)]
+    plans = [_plan_index(bundle, c) for c in CATALOGS] + [_plan_log(bundle)]
     for path in sorted(bundle.rglob("*.md")):
         if path.name in ("index.md", "log.md") or ".dekc" in path.parts:
             continue
-        results.append(_prepare_run(path, str(path.relative_to(bundle))))
-    for item in results:
-        if item is None:
+        if path.is_file():
+            plans.append(_plan_run(path, str(path.relative_to(bundle))))
+    for plan in plans:
+        if plan is None:
             continue
-        (report["holds"] if "held" in item else report["changes"]).append(item)
+        item, path, text = plan
+        if "held" in item:
+            report["holds"].append(item)
+            continue
+        if apply:
+            path.write_text(text, encoding="utf-8")
+        report["changes"].append(item)
     return report
 
 
@@ -204,6 +204,10 @@ def declare(bundle: Path, apply: bool) -> dict:
         report["reason"] = "the bundle is not strictly valid yet; nothing declared"
         return report
     text = index.read_text(encoding="utf-8")
+    if not text.startswith("---\n") or text.find("\n---", 3) < 0:
+        report["declared"] = False
+        report["reason"] = "root index.md has no frontmatter; nothing declared"
+        return report
     found = list(_VERSION_LINE.finditer(text[: text.find("\n---", 3)]))
     if len(found) > 1:
         report["declared"] = False

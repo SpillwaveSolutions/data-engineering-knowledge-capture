@@ -107,7 +107,7 @@ class WriterShapes(unittest.TestCase):
         self.assertIn(review, changed["verified"])
 
     def test_run_words_move_to_x_key(self):
-        fm = d.to_v03({"type": "AgentNode", "title": "walk", "status": "completed"})
+        fm = d.to_v03({"type": "AgentNode", "role": "data-lake-walker", "title": "walk", "status": "completed"})
         self.assertEqual((fm["status"], fm[d.RUN_KEY]), ("stable", "completed"))
         fm = d.to_v03({"type": "Table", "title": "t", "status": "recorded"})
         self.assertEqual((fm["status"], fm[d.RECORD_KEY]), ("stable", "recorded"))
@@ -178,8 +178,8 @@ class Pages(unittest.TestCase):
             "---\ntype: Catalog\ntitle: Tables\ntags: [catalog, tables, dekc]\n---\n\n# Tables\n\n"
             "Concepts in this catalog:\n\n- [a](/tables/a.md)\n"
         )
-        d.refresh_catalog_index(self.bundle, "tables")
-        page = (self.bundle / "tables/index.md").read_text()
+        index, _, page = d.render_catalog_index(self.bundle, "tables", upgrade=True)
+        index.write_text(page)
         self.assertFalse(page.startswith("---"))
         self.assertIn('<!-- x-sbc-legacy: {"tags": ["catalog", "tables", "dekc"], "title": "Tables", "type": "Catalog"} -->', page)
         d.refresh_catalog_index(self.bundle, "tables")
@@ -233,6 +233,157 @@ class Migration(unittest.TestCase):
         rerun = json.loads(self.cli("sbc", "--bundle", b, "--", "plan", "--summary").stdout)
         self.assertEqual(rerun["changed"], 0)
         self.assertEqual(json.loads(self.cli("prepare", "--bundle", b, "--apply").stdout)["changes"], [])
+
+
+class CouncilFixes(unittest.TestCase):
+    """Tech council round 1 on PR 60: each test fails on the code before the fix."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bundle = self.tmp / "knowledge"
+        self.bundle.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, fm, body="# orders\n\nSilver orders.\n", force=False):
+        return d.write_knowledge(self.bundle, "tables/orders.md", fm, body, author=AUTHOR, force=force)
+
+    def read(self):
+        return d.parse_frontmatter((self.bundle / "tables/orders.md").read_text(encoding="utf-8"))
+
+    def legacy(self):
+        shutil.rmtree(self.bundle)
+        shutil.copytree(ROOT / "tests" / "fixtures" / "okf-v02-sample", self.bundle)
+
+    def test_since_reads_generated_at(self):  # B1
+        self.write(_table())
+        found = d.list_concepts(self.bundle, types={"Table"}, since="2025-12-31")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(d.list_concepts(self.bundle, types={"Table"}, since="2026-02-01"), [])
+
+    def test_readers_get_the_body_without_the_mirror(self):  # F8
+        self.write(_table())
+        [(_, _, body)] = d.list_concepts(self.bundle, types={"Table"})
+        self.assertNotIn("## Related", body)
+
+    def test_stable_update_keeps_the_new_check_current(self):  # B2
+        self.write(_table(stable_timestamp=True))
+        self.write(_table(stable_timestamp=True, description="Silver orders, deduplicated"))
+        fm, _ = self.read()
+        newest = fm["verified"][-1]
+        self.assertEqual(newest["by"], d.EVIDENCE_ACTOR)
+        self.assertGreaterEqual(newest["at"], fm["generated"]["at"])
+        self.assertGreater(fm["generated"]["at"], fm["verified"][0]["at"])  # old check is history
+
+    def _add_human_check(self, at="2026-06-01T00:00:00Z"):
+        fm, body = self.read()
+        fm["verified"] = fm["verified"] + [{"by": "human:rick", "at": at}]
+        d.save_concept(self.bundle / "tables/orders.md", fm, body)
+
+    def test_forced_meaning_change_moves_past_every_check(self):  # F3
+        self.write(_table())
+        self._add_human_check()
+        fm, body = self.read()
+        d.add_typed_link(fm, "/schemas/silver.md", "contains")
+        self.write(fm, d.reading_body(fm, body), force=True)
+        fm, _ = self.read()
+        self.assertGreater(fm["generated"]["at"], "2026-06-01T00:00:00Z")
+
+    def test_forced_same_meaning_keeps_the_check_current(self):  # F3
+        self.write(_table())
+        self._add_human_check()
+        fm, body = self.read()
+        before = fm["generated"]["at"]
+        self.write(fm, d.reading_body(fm, body), force=True)
+        fm, _ = self.read()
+        self.assertEqual(fm["generated"]["at"], before)
+
+    def test_quoted_list_item_with_a_colon_is_a_string(self):  # F15
+        self.write(_table(tags=["region: us", "silver"]))
+        fm, _ = self.read()
+        self.assertEqual(fm["tags"], ["region: us", "silver"])
+
+    def test_run_word_only_on_receipts(self):  # F11
+        with self.assertRaises(ValueError):
+            d.to_v03({"type": "IngestionJob", "title": "x", "status": "failed"})
+        fm = d.to_v03({"type": "AgentNode", "role": "data-lake-walker", "title": "x", "status": "failed"})
+        self.assertEqual((fm["status"], fm[d.RUN_KEY]), ("stable", "failed"))
+
+    def test_edges_read_to(self):  # F9
+        fm = {"links": [{"to": "/tables/a.md", "rel": "feeds"}]}
+        self.assertEqual(d.iter_typed_edges(fm), [("/tables/a.md", "feeds")])
+        d.add_typed_link(fm, "/tables/a.md", "feeds")
+        self.assertEqual(len(fm["links"]), 1)
+
+    def test_populated_folder_does_not_declare(self):  # F5
+        (self.bundle / "tables").mkdir()
+        (self.bundle / "tables/x.md").write_text("---\ntype: Table\ntitle: x\n---\n# x\n", encoding="utf-8")
+        d.ensure_bundle(self.bundle)
+        fm, _ = d.parse_frontmatter((self.bundle / "index.md").read_text(encoding="utf-8"))
+        self.assertEqual(fm["okf_version"], "0.2")
+        empty = self.tmp / "empty"
+        d.ensure_bundle(empty)
+        fm, _ = d.parse_frontmatter((empty / "index.md").read_text(encoding="utf-8"))
+        self.assertEqual(fm["okf_version"], "0.3")
+
+    def test_captures_leave_legacy_pages_alone(self):  # F6
+        self.legacy()
+        d.append_log(self.bundle, "a capture")
+        d.refresh_catalog_index(self.bundle, "tables")
+        log = (self.bundle / "log.md").read_text(encoding="utf-8")
+        self.assertTrue(log.startswith("---"))
+        self.assertIn("a capture", log)
+        self.assertTrue((self.bundle / "tables/index.md").read_text(encoding="utf-8").startswith("---"))
+
+    def test_prepare_holds_match_in_dry_run_and_apply(self):  # F4, F10, F11
+        self.legacy()
+        job = self.bundle / "ingestion/broken.md"
+        job.write_text("---\ntype: IngestionJob\ntitle: broken\nstatus: failed\n---\n# broken\n", encoding="utf-8")
+        index = self.bundle / "tables/index.md"
+        text = index.read_text(encoding="utf-8")
+        first = text.index("- [") + 3
+        index.write_text(text[:first] + "Certified " + text[first:], encoding="utf-8")
+        log = self.bundle / "log.md"
+        log.write_text(log.read_text(encoding="utf-8") + f"\n<!-- {d.LEGACY_KEY}: {{}} -->\n", encoding="utf-8")
+        frozen = {p: p.read_text(encoding="utf-8") for p in (job, index, log)}
+        dry = m.prepare(self.bundle, apply=False)
+        held = {h["path"] for h in dry["holds"]}
+        self.assertEqual(held, {"ingestion/broken.md", "tables/index.md", "log.md"})
+        applied = m.prepare(self.bundle, apply=True)
+        self.assertEqual(dry["changes"], applied["changes"])
+        self.assertEqual(dry["holds"], applied["holds"])
+        for path, before in frozen.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+        self.assertEqual(m.prepare(self.bundle, apply=False)["changes"], [])
+
+    def test_declare_refuses_a_root_without_frontmatter(self):  # F13
+        (self.bundle / "index.md").write_text("# Root\n\n---\n\nText\n", encoding="utf-8")
+        real = m.validate
+        m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        try:
+            report = m.declare(self.bundle, apply=True)
+        finally:
+            m.validate = real
+        self.assertFalse(report["declared"])
+        self.assertEqual((self.bundle / "index.md").read_text(encoding="utf-8"), "# Root\n\n---\n\nText\n")
+
+    def hook(self, **env):
+        return subprocess.run(
+            ["bash", str(SCRIPTS / "dekc-hook-migrate-offer.sh")],
+            input=json.dumps({"cwd": str(self.tmp)}), capture_output=True, text=True,
+            env={**os.environ, **env}, check=False,
+        )
+
+    def test_hook_offers_on_a_legacy_bundle_only(self):  # F7
+        self.legacy()
+        out = self.hook()
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("/dekc-migrate", out.stdout)
+        self.assertEqual(self.hook(DEKC_MIGRATE_OFFER="0").stdout, "")
+        shutil.rmtree(self.bundle)
+        d.ensure_bundle(self.bundle)
+        self.assertEqual(self.hook().stdout, "")
 
 
 if __name__ == "__main__":

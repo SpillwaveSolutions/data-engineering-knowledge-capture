@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import CATALOGS, list_concepts, parse_frontmatter, resolve_knowledge_root  # noqa: E402
+from okf_edges import edge_target  # noqa: E402
 
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 
@@ -52,7 +53,7 @@ def validate_bundle(bundle: Path) -> dict:
             if not isinstance(link, dict):
                 warnings.append(f"{rel}: non-object link entry")
                 continue
-            tgt = (link.get("target") or "").lstrip("/")
+            tgt = (edge_target(link) or "").lstrip("/")
             if tgt and tgt not in paths and not (bundle / tgt).is_file():
                 errors.append(f"{rel}: broken typed link → /{tgt}")
         for m in LINK_RE.finditer(body):

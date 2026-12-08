@@ -67,7 +67,7 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
 }
 
 if [[ -d "$BUNDLE/.okf-migrate-journal" ]]; then
-  emit "Data Engineering Knowledge Capture: an OKF migration in ${BUNDLE} was interrupted. Tell the user and offer /dekc-migrate, which recovers it first. Do not edit files in that bundle until it is recovered."
+  emit "Data Engineering Knowledge Capture: an OKF migration in ${BUNDLE} was interrupted. Tell the user and offer /dekc-migrate, which asks before it recovers the run. Do not edit files in that bundle until it is recovered."
 fi
 
 TIMEOUT_BIN="$(command -v timeout || true)"

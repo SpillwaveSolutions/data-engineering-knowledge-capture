@@ -28,25 +28,24 @@ the session note named (default `knowledge`), and
 `SBC` below is the folder above the `scripts/` folder that `dekc_migrate.py`
 found (`$SBC_ROOT`, or `second-brain-core/<version>` next to this plugin).
 
-## 1. Recover first
+## 1. Check for an interrupted run
 
-If `BUNDLE/.okf-migrate-journal` exists, run
-`python3 "$D" sbc --bundle BUNDLE -- recover` and report what it restored.
+If `BUNDLE/.okf-migrate-journal` exists, an earlier migration stopped before
+it finished. Tell the user, and ask before you run
+`python3 "$D" sbc --bundle BUNDLE -- recover`. Report what it restored.
 
 ## 2. Plan
 
+The plan reads the bundle and writes nothing. Print it to standard output:
+
 ```bash
-mkdir -p .okf-migrate-reports
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-python3 "$D" prepare --bundle BUNDLE > ".okf-migrate-reports/$STAMP-dekc-plan.json"
-python3 "$D" sbc --bundle BUNDLE -- plan > ".okf-migrate-reports/$STAMP-plan.json"
+python3 "$D" prepare --bundle BUNDLE
 python3 "$D" sbc --bundle BUNDLE -- plan --summary
 ```
 
-Add `.okf-migrate-reports/` to `.gitignore` if it is not there: reports list
-local paths. The shared plan holds DEKC catalog pages and `log.md` (they
-carry `tags`) and reports `completed` as unmapped: step 4 fixes those first,
-so do not count them as holds.
+The shared plan holds DEKC catalog pages and `log.md` (they carry `tags`) and
+reports `completed` as unmapped: step 4 fixes those first, so do not count
+them as holds. Count the DEKC holds from the `holds` list of `prepare`.
 
 ## 3. Ask
 
@@ -59,7 +58,13 @@ Show changed, held and the top hold reasons in three lines, then ask:
 
 ## 4. Apply
 
+Apply only after the user picks **Migrate now**. Keep the reports out of git:
+add `.okf-migrate-reports/` to `.gitignore` if it is not there, because the
+reports list local paths.
+
 ```bash
+mkdir -p .okf-migrate-reports
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 python3 "$D" prepare --bundle BUNDLE --apply > ".okf-migrate-reports/$STAMP-dekc-apply.json"
 python3 "$D" sbc --bundle BUNDLE -- apply > ".okf-migrate-reports/$STAMP-apply.json"
 python3 "$D" declare --bundle BUNDLE --apply
