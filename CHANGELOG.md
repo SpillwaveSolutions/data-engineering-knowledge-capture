@@ -5,15 +5,6 @@
 OKF v0.3 (planning-board #391). Built and tested against second-brain-core
 v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
 
-### Fixed
-
-- `log.md` is written in second-brain-core's form: newest entry first, no
-  blank line between entries. Core v0.4.0 holds a migrated log in any other
-  form, so `declare` refused every migrated bundle. Text that opens a day
-  stays above the entries. An append tidies older days too. A log with a code
-  fence is held, not sorted. CI checks that the copied `okf_*.py` helpers match
-  the pinned Core.
-
 ### Changed
 
 - Writers store OKF v0.3 shapes: `generated: {by, at}`, `verified` events,
@@ -47,6 +38,12 @@ v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/
 
 ### Fixed
 
+- `log.md` is written in second-brain-core's form: newest entry first, no
+  blank line between entries. Core v0.4.0 holds a migrated log in any other
+  form, so `declare` refused every migrated bundle. Text that opens a day
+  stays above the entries. An append tidies older days too. A log with a code
+  fence is held, not sorted. CI checks that the copied `okf_*.py` helpers match
+  the pinned Core.
 - `test_workflow_errors` no longer writes catalogs into `sample-knowledge`.
 
 ## 0.5.3 — 2026-09-12
