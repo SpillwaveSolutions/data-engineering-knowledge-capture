@@ -668,7 +668,16 @@ def _scalar(v: str) -> Any:
         return False
     if v in ("null", "Null", "~", ""):
         return None
-    if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+    if v == "{}":
+        return {}
+    if len(v) >= 2 and v.startswith('"') and v.endswith('"'):
+        # The shared writer escapes with JSON rules (\n, \t, \uXXXX).
+        try:
+            decoded = json.loads(v)
+        except json.JSONDecodeError:
+            return _unescape(v[1:-1])
+        return decoded if isinstance(decoded, str) else _unescape(v[1:-1])
+    if len(v) >= 2 and v.startswith("'") and v.endswith("'"):
         return _unescape(v[1:-1])
     try:
         if "." in v:
@@ -949,6 +958,16 @@ def save_concept(path: Path, fm: dict[str, Any], body: str) -> None:
     path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
 
 
+def _has_current_evidence(fm: dict[str, Any]) -> bool:
+    """A ``dekc-evidence/1`` check at or after ``generated.at`` is already there."""
+    at = _moment((fm.get("generated") or {}).get("at"))
+    return any(
+        isinstance(e, dict) and e.get("by") == EVIDENCE_ACTOR
+        and at is not None and (_moment(e.get("at")) or at) >= at
+        for e in fm.get("verified") or []
+    )
+
+
 def write_concept(
     bundle: Path,
     rel_path: str,
@@ -990,11 +1009,13 @@ def write_concept(
             old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
             base = str(old_at) if stable and old_at else fm["generated"]["at"]
             fm["generated"]["at"] = _after_events(base, fm.get("verified") or [])
-        elif not force:
-            return path, "skipped"
-        elif isinstance(old_v03.get("generated"), dict) and old_v03["generated"].get("at"):
-            fm["generated"]["at"] = old_v03["generated"]["at"]
-    if fresh_check:
+        else:
+            # Same meaning: keep generated.at, so a recorded check stays current.
+            if isinstance(old_v03.get("generated"), dict) and old_v03["generated"].get("at"):
+                fm["generated"]["at"] = old_v03["generated"]["at"]
+            if not force and not (fresh_check and not _has_current_evidence(fm)):
+                return path, "skipped"
+    if fresh_check and not _has_current_evidence(fm):
         fm["verified"] = list(fm.get("verified") or []) + [{"by": EVIDENCE_ACTOR, "at": fm["generated"]["at"]}]
     save_concept(path, fm, body)
     return path, action
@@ -1143,6 +1164,20 @@ def legacy_comment(meta: dict[str, Any]) -> str:
     return f"<!-- {LEGACY_KEY}: {data} -->"
 
 
+def _first_paragraph(body: str) -> str | None:
+    """The line under the first heading of a v0.3 catalog page: its description."""
+    lines = [ln.strip() for ln in body.splitlines()]
+    for i, line in enumerate(lines):
+        if line.startswith("# "):
+            for nxt in lines[i + 1:]:
+                if not nxt:
+                    continue
+                if nxt.startswith(("- [", "_None", "<!--", "#")) or nxt == "Concepts in this catalog:":
+                    return None
+                return nxt
+    return None
+
+
 def _first_heading(body: str) -> str | None:
     for line in body.splitlines():
         if line.startswith("# "):
@@ -1215,7 +1250,8 @@ def render_catalog_index(bundle: Path, catalog: str, *, upgrade: bool = False) -
     fm, old_body = parse_frontmatter(text)
     legacy = bool(fm) and not upgrade
     title = fm.get("title") or _first_heading(old_body) or catalog.replace("-", " ").title()
-    description = fm.get("description") or f"Catalog of {str(title).lower()} concepts"
+    description = fm.get("description") or (None if fm else _first_paragraph(old_body)) \
+        or f"Catalog of {str(title).lower()} concepts"
     keep = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", old_body, re.M)
     if fm and not legacy:
         # A legacy page: its frontmatter moves, whole, into the comment (#364).

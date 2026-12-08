@@ -14,6 +14,7 @@ from dekc_common import (  # noqa: E402
     add_edge,
     append_log,
     emit_write_event,
+    iter_typed_edges,
     parse_frontmatter,
     resolve_author,
     resolve_knowledge_root,
@@ -45,7 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     tgt = args.tgt if args.tgt.startswith("/") else "/" + args.tgt.lstrip("/")
     # v0.3 shapes, and a "## Related" body link that mirrors the edge (#369).
-    add_edge(path, tgt, args.rel, author=author)
+    fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    if (tgt, args.rel) in iter_typed_edges(fm):
+        print(f"already linked {src} -[{args.rel}]-> {tgt}")
+        return 0
+    if not add_edge(path, tgt, args.rel, author=author):
+        print(f"held {src}: the page was not changed", file=sys.stderr)
+        return 3
     fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
     emit_write_event(
         bundle,

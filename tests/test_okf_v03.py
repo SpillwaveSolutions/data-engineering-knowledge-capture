@@ -359,12 +359,14 @@ class CouncilFixes(unittest.TestCase):
 
     def test_declare_refuses_a_root_without_frontmatter(self):  # F13
         (self.bundle / "index.md").write_text("# Root\n\n---\n\nText\n", encoding="utf-8")
-        real = m.validate
+        real, real_open = m.validate, m._open_work
         m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        m._open_work = lambda bundle, sbc: None
         try:
             report = m.declare(self.bundle, apply=True)
         finally:
-            m.validate = real
+            m.validate, m._open_work = real, real_open
+        self.assertIn("no frontmatter", report["reason"])
         self.assertFalse(report["declared"])
         self.assertEqual((self.bundle / "index.md").read_text(encoding="utf-8"), "# Root\n\n---\n\nText\n")
 
@@ -465,6 +467,74 @@ class CouncilRound2(unittest.TestCase):
         fm = d.to_v03({"type": "Table", "title": "t", "status": "active"},
                       {"status": "stable", d.RECORD_KEY: "recorded"})
         self.assertNotIn(d.RECORD_KEY, fm)
+
+
+class CouncilRound3(unittest.TestCase):
+    """Tech council round 3 on PR 60."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bundle = self.tmp / "knowledge"
+        shutil.copytree(ROOT / "tests" / "fixtures" / "okf-v02-sample", self.bundle)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def link(self, src, tgt, rel="feeds"):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "dekc_link.py"), src, tgt, "--rel", rel,
+             "--repo", str(self.tmp), "--bundle", "knowledge", "--author", AUTHOR],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_link_reports_held_and_already_linked(self):  # B1
+        page = self.bundle / "tables/odd.md"
+        page.write_text("---\ntype: Table\ntitle: odd\nstatus: open\n---\n# odd\n", encoding="utf-8")
+        log_before = (self.bundle / "log.md").read_text(encoding="utf-8")
+        held = self.link("tables/odd.md", "/tables/silver-orders.md")
+        self.assertEqual(held.returncode, 3, held.stderr)
+        self.assertEqual((self.bundle / "log.md").read_text(encoding="utf-8"), log_before)
+        first = self.link("tables/silver-orders.md", "/tables/gold-order-daily.md", "transforms_to")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        again = self.link("tables/silver-orders.md", "/tables/gold-order-daily.md", "transforms_to")
+        self.assertIn("already linked", again.stdout)
+
+    def test_newline_and_tab_round_trip(self):  # B2
+        fm = _table(description="line one\nline two\tend", stable_timestamp=True)
+        d.write_knowledge(self.bundle, "tables/nl.md", fm, "# nl\n", author=AUTHOR)
+        read, _ = d.parse_frontmatter((self.bundle / "tables/nl.md").read_text(encoding="utf-8"))
+        self.assertEqual(read["description"], "line one\nline two\tend")
+        _, action = d.write_knowledge(self.bundle, "tables/nl.md",
+                                      _table(description="line one\nline two\tend", stable_timestamp=True),
+                                      "# nl\n", author=AUTHOR)
+        self.assertEqual(action, "skipped")
+
+    def test_same_meaning_records_a_new_check_once(self):  # H2, M1
+        rel = "tables/ev.md"
+        d.write_knowledge(self.bundle, rel, _table(verified=False), "# ev\n", author=AUTHOR)
+        _, action = d.write_knowledge(self.bundle, rel, _table(verified=True), "# ev\n", author=AUTHOR)
+        self.assertEqual(action, "updated")
+        fm, _ = d.parse_frontmatter((self.bundle / rel).read_text(encoding="utf-8"))
+        self.assertEqual([e["by"] for e in fm["verified"]].count(d.EVIDENCE_ACTOR), 1)
+        self.assertEqual(fm["verified"][-1]["at"], fm["generated"]["at"])
+        for _ in range(2):
+            d.write_knowledge(self.bundle, rel, _table(verified=True), "# ev\n", author=AUTHOR, force=True)
+        fm, _ = d.parse_frontmatter((self.bundle / rel).read_text(encoding="utf-8"))
+        self.assertEqual([e["by"] for e in fm["verified"]].count(d.EVIDENCE_ACTOR), 1)
+
+    def test_detect_offers_when_sbc_is_missing(self):  # M2
+        self.assertEqual(m.prepare(self.bundle, apply=True)["holds"], [])
+        self.assertEqual(m.detect(self.bundle, None), 10)
+
+    def test_declare_needs_finished_plans(self):  # H1
+        real = m.validate
+        m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        try:
+            report = m.declare(self.bundle, apply=True, sbc=None)
+        finally:
+            m.validate = real
+        self.assertFalse(report["declared"])
+        self.assertIn("pending", report["reason"])
 
 
 if __name__ == "__main__":

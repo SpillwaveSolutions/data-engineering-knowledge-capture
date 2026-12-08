@@ -8,7 +8,7 @@ DEKC bundle, and how to migrate an old bundle. Planning board: #391.
 | Field | OKF v0.2 (DEKC 0.5.3) | OKF v0.3 |
 | --- | --- | --- |
 | Who and when | `author`, `timestamp`, `generated: true` | `generated: {by, at}` |
-| Checks | `verified: true` | `verified: [{by, at}]`. A capture that read SQL, columns or a source URI records `by: dekc-evidence/1`. |
+| Checks | `verified: true` | `verified: [{by, at}]`. A capture that read SQL, columns or a source URI records `by: dekc-evidence/1`. A walk or grade receipt, a pack, and a diagram that DEKC generated record it too, for the work that DEKC checked itself. |
 | Lifecycle | `status: active`, `completed`, `failed` | `status: stable`. Run outcomes stay under `x-dekc-run`. Other record words stay under `x-sbc-record`. |
 | Edges | `links: [{target, rel}]` | `links: [{target, to, rel}]`, and one `## Related` body link per in-bundle edge |
 | Catalog `index.md` and `log.md` | frontmatter | no frontmatter. `log.md` puts the newest date first. |

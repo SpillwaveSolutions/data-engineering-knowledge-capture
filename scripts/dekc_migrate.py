@@ -183,7 +183,7 @@ def prepare(bundle: Path, apply: bool) -> dict:
     report: dict = {"bundle": str(bundle), "applied": apply, "changes": [], "holds": []}
     plans = [_plan_index(bundle, c) for c in CATALOGS] + [_plan_log(bundle)]
     for path in sorted(bundle.rglob("*.md")):
-        if path.name in ("index.md", "log.md") or ".dekc" in path.parts:
+        if path.name in ("index.md", "log.md") or any(p.startswith(".") for p in path.relative_to(bundle).parts):
             continue
         if path.is_file():
             plans.append(_plan_run(path, str(path.relative_to(bundle))))
@@ -230,10 +230,39 @@ def validate(bundle: Path) -> tuple[int, int, str]:
     return int(m.group(1)), int(m.group(2)), summary
 
 
-def declare(bundle: Path, apply: bool) -> dict:
+def _open_work(bundle: Path, sbc: Path | None) -> str | None:
+    """Why the migration is not finished, or None. A held record may still pass
+    the validator (unknown keys are only info), so check the plans too."""
+    plan = prepare(bundle, apply=False)
+    if plan["holds"] or plan["changes"]:
+        return f"the DEKC pass has {len(plan['holds'])} held and {len(plan['changes'])} pending pages"
+    if sbc is None:
+        return "second-brain-core is not installed, so its plan cannot be checked"
+    out = subprocess.run(
+        [sys.executable, str(sbc / "okf_migrate.py"), "plan", "--bundle", str(bundle)],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    try:
+        shared = json.loads(out)
+    except json.JSONDecodeError:
+        return "the shared plan printed no report"
+    # The root okf_version line is the one hold that declare itself resolves.
+    holds = [h for h in shared.get("holds") or []
+             if not (h.get("path") == "/index.md" and "okf_version" in str(h.get("reason")))]
+    if holds or shared.get("changed"):
+        return f"the shared plan has {len(holds)} held and {shared.get('changed')} pending files"
+    return None
+
+
+def declare(bundle: Path, apply: bool, sbc: Path | None = None) -> dict:
     index = bundle / "index.md"
     errors, warnings, summary = validate(bundle)
     report = {"bundle": str(bundle), "errors": errors, "warnings": warnings, "validator": summary}
+    open_work = _open_work(bundle, sbc)
+    if open_work:
+        report["declared"] = False
+        report["reason"] = f"{open_work}; nothing declared"
+        return report
     if errors != 0 or warnings != 0:
         report["declared"] = False
         report["reason"] = "the bundle is not strictly valid yet; nothing declared"
@@ -285,6 +314,10 @@ def detect(bundle: Path, sbc: Path | None) -> int:
     if errors == 0 and warnings == 0:
         print(json.dumps({"needs_migration": True, "declare": True}))
         return 10
+    if sbc is None:
+        # Not valid yet, and the shared migration is not installed to say why.
+        print(json.dumps({"needs_migration": True, "sbc_missing": True}))
+        return 10
     return 0
 
 
@@ -315,9 +348,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
         return 1 if report["holds"] else 0
     if args.cmd == "declare":
-        report = declare(bundle, args.apply)
+        report = declare(bundle, args.apply, sbc)
         print(json.dumps(report, indent=2))
-        return 0 if report.get("declared") or (not args.apply and report["errors"] == 0 and report["warnings"] == 0) else 1
+        return 0 if report.get("declared") or (not args.apply and "reason" not in report) else 1
     if sbc is None:
         print(json.dumps({"error": "second-brain-core with okf_migrate.py not found",
                           "hint": "install second-brain-core, or pass --sbc / set SBC_ROOT"}))

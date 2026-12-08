@@ -80,7 +80,7 @@ def load_map(bundle: Path) -> dict[str, tuple[dict, str]]:
     out = {}
     for path, fm, body in list_concepts(bundle):
         rel = "/" + path.relative_to(bundle).as_posix()
-        out[rel] = (fm, reading_body(fm, body))
+        out[rel] = (fm, body)  # list_concepts already strips the mirror
     return out
 
 
