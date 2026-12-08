@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+OKF v0.3 (planning-board #391). Built against second-brain-core
+`okf-v03/migrate-offer` @ `930c45c`. Do not release before second-brain-core
+v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
+
+### Changed
+
+- Writers store OKF v0.3 shapes: `generated: {by, at}`, `verified` events,
+  `status` draft, stable or deprecated (#365, #366). One conversion in
+  `write_concept` covers every writer. A capture with SQL, columns or a source
+  URI records a `dekc-evidence/1` check, never a `human:` one. Saving the same
+  meaning keeps `generated.at`.
+- Walk and grade outcomes move to `x-dekc-run`. Record words move to
+  `x-sbc-record`.
+- Frontmatter goes through the shared YAML-safe writer (`okf_v03.py`, #363).
+  The reader now ends a nested map at its own indent.
+- Each typed edge has `target` and `to`, and a `## Related` body link (#369).
+  Search, the index (schema 2) and packs read the body without that mirror.
+- Catalog `index.md` and `log.md` have no frontmatter. `log.md` puts the
+  newest date first (#364). A new bundle declares `okf_version: "0.3"`.
+- Concept schemas type the v0.3 shapes.
+- `sample-knowledge` is migrated: OKF's validator reports 0 errors and
+  0 warnings (was 33 and 246).
+
+### Added
+
+- `dekc_migrate.py` and `/dekc-migrate`: the DEKC pass, second-brain-core's
+  one-pass migration, and the `okf_version` declaration after strict
+  validation. Uses the second-brain-core Haiku and Codex checkers and files
+  tickets on this repository.
+- SessionStart offer (`dekc-hook-migrate-offer.sh`, Claude and Codex). Silent
+  unless the bundle needs the migration.
+- OKF's own validator in CI against `okf-baseline.json` (#367).
+- `tests/test_okf_v03.py`, and `tests/fixtures/okf-v02-sample` (the untouched
+  0.5.3 sample).
+
+### Fixed
+
+- `test_workflow_errors` no longer writes catalogs into `sample-knowledge`.
+
 ## 0.5.3 — 2026-09-12
 
 Breadth-first reverse-engineering plan, matching SAC 0.5.6’s plan → task list →
