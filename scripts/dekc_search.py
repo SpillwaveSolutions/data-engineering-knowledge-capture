@@ -310,9 +310,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    bundle = resolve_knowledge_root(Path(args.repo).resolve(), args.bundle)
-    if not bundle.is_dir():
-        print(f"error: bundle not found: {bundle}", file=sys.stderr)
+    bundle = resolve_knowledge_root(Path(args.repo).resolve(), args.bundle, strict=True)
+    if not (bundle.is_dir() and (bundle / "index.md").is_file()):
+        print(f"error: bundle not found: {bundle} (no index.md). Pass --bundle; "
+              "search never falls back to another folder.", file=sys.stderr)
         return 1
 
     if args.rg and args.no_rg:
