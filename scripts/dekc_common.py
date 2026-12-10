@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextvars
-import hashlib
 import json
 import os
 import re
@@ -19,9 +18,32 @@ import secrets
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Shared OKF v0.3 helpers, copied byte for byte from second-brain-core
+# v0.4.0 (0c45aec). Do not edit them here.
+from okf_edges import edge_target, mirror_body, strip_mirror, transition_links  # noqa: E402
+from okf_lifecycle import RECORD_KEY, write_status  # noqa: E402
+from okf_v03 import dump_frontmatter as _dump_v03  # noqa: E402
+
+# OKF v0.3 trust and lifecycle (planning-board #365, #366).
+# A capture that read SQL, columns or a source URI checked the asset itself.
+# That is a machine check, so it is recorded under this actor, never under
+# the session's own (possibly human:) identity.
+EVIDENCE_ACTOR = "dekc-evidence/1"
+# Writes with no claimed identity (bundle scaffolding) are by this actor.
+SCAFFOLD_ACTOR = "dekc-init/1"
+# Walk and grade run outcomes are not lifecycle words. They move here.
+RUN_KEY = "x-dekc-run"
+MIGRATION_ACTOR = "okf-migrate/0.3"
+RUN_WORDS = ("completed", "failed")
+# The only concepts whose status word is a run outcome: walk and grade receipts.
+RUN_RECEIPT_ROLES = ("data-lake-walker", "dekc_grade_automated")
+_MEANING_SKIP = {"generated", "verified", "timestamp", "author"}
 
 CATALOGS = (
     "sources",
@@ -316,7 +338,7 @@ def iter_typed_edges(fm: dict[str, Any]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for link in fm.get("links") or []:
         if isinstance(link, dict):
-            tgt = link.get("target") or ""
+            tgt = edge_target(link) or ""
             if tgt:
                 out.append((tgt, link.get("rel") or "related_to"))
         elif isinstance(link, str) and link:
@@ -332,8 +354,8 @@ def iter_typed_edges(fm: dict[str, Any]) -> list[tuple[str, str]]:
                 if isinstance(t, str) and t:
                     tgt = t if t.startswith("/") else "/" + t.lstrip("/")
                     out.append((tgt, rel))
-                elif isinstance(t, dict) and t.get("target"):
-                    out.append((t["target"], rel))
+                elif isinstance(t, dict) and edge_target(t):
+                    out.append((edge_target(t), rel))
     return out
 
 
@@ -500,7 +522,7 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
                 i += 1
                 continue
 
-            if ":" in item and not item.startswith("{"):
+            if ":" in item and not item.startswith(("{", '"', "'")):
                 k, _, v = item.partition(":")
                 k, v = k.strip(), v.strip()
                 style = _is_block_scalar(v)
@@ -564,6 +586,12 @@ def _parse_simple_yaml(text: str) -> dict[str, Any]:
                     stack.pop()
                     continue
             if isinstance(top, list) and indent <= top_ind:
+                stack.pop()
+                continue
+            # A nested map ends at a key no deeper than its own key. Without
+            # this, `generated: {by, at}` in block style swallowed every
+            # later top-level key (OKF v0.3 trust shapes, #365).
+            if isinstance(top, dict) and top_ind >= 0 and indent <= top_ind:
                 stack.pop()
                 continue
             if top_ind > indent:
@@ -641,7 +669,16 @@ def _scalar(v: str) -> Any:
         return False
     if v in ("null", "Null", "~", ""):
         return None
-    if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+    if v == "{}":
+        return {}
+    if len(v) >= 2 and v.startswith('"') and v.endswith('"'):
+        # The shared writer escapes with JSON rules (\n, \t, \uXXXX).
+        try:
+            decoded = json.loads(v)
+        except json.JSONDecodeError:
+            return _unescape(v[1:-1])
+        return decoded if isinstance(decoded, str) else _unescape(v[1:-1])
+    if len(v) >= 2 and v.startswith("'") and v.endswith("'"):
         return _unescape(v[1:-1])
     try:
         if "." in v:
@@ -754,80 +791,14 @@ def resolve_concept_ref(
 
 
 def dump_frontmatter(fm: dict[str, Any]) -> str:
+    """YAML-safe frontmatter (OKF v0.3 section 4, #363), via the shared writer."""
     # Fail closed on corrupted description maps (#26): never write a nested
     # description back out and swallow timestamp/rel/status.
     safe = dict(fm)
     desc = safe.get("description")
     if desc is not None and not isinstance(desc, str):
         safe["description"] = as_text(desc)
-    lines = ["---"]
-    for key, value in safe.items():
-        lines.append(_yaml_line(key, value, 0))
-    lines.append("---")
-    return "\n".join(lines) + "\n"
-
-
-def _yaml_line(key: str, value: Any, indent: int) -> str:
-    pad = "  " * indent
-    if isinstance(value, bool):
-        return f"{pad}{key}: {'true' if value else 'false'}"
-    if value is None:
-        return f"{pad}{key}: null"
-    if isinstance(value, (int, float)):
-        return f"{pad}{key}: {value}"
-    if isinstance(value, str):
-        if value == "" or any(c in value for c in ":#{}[]&*!|>%@`\'\"\n") or value.lower() in (
-            "true",
-            "false",
-            "null",
-        ):
-            esc = value.replace("\\", "\\\\").replace('"', '\\"')
-            return f'{pad}{key}: "{esc}"'
-        return f"{pad}{key}: {value}"
-    if isinstance(value, list):
-        if not value:
-            return f"{pad}{key}: []"
-        if all(isinstance(x, str) for x in value) and len(value) <= 8 and all(
-            len(x) < 40 and not any(c in x for c in ":#[]{}") for x in value
-        ):
-            return f"{pad}{key}: [{', '.join(value)}]"
-        out = [f"{pad}{key}:"]
-        for item in value:
-            if isinstance(item, dict):
-                first = True
-                for ik, iv in item.items():
-                    if first:
-                        line = _yaml_line(ik, iv, indent + 1)
-                        stripped = line[len(pad) + 2 :] if line.startswith(pad + "  ") else line.lstrip()
-                        out.append(f"{pad}- {stripped}")
-                        first = False
-                    else:
-                        out.append(_yaml_line(ik, iv, indent + 1))
-            else:
-                out.append(f"{pad}- {_scalar_dump(item)}")
-        return "\n".join(out)
-    if isinstance(value, dict):
-        if not value:
-            return f"{pad}{key}: {{}}"
-        out = [f"{pad}{key}:"]
-        for ik, iv in value.items():
-            out.append(_yaml_line(ik, iv, indent + 1))
-        return "\n".join(out)
-    return f"{pad}{key}: {value}"
-
-
-def _scalar_dump(v: Any) -> str:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if v is None:
-        return "null"
-    if isinstance(v, (int, float)):
-        return str(v)
-    s = str(v)
-    if any(c in s for c in ":#{}[]&*!|>%@`\'\"\n") or s.lower() in ("true", "false", "null"):
-        esc = s.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{esc}"'
-    return s
+    return _dump_v03(safe)
 
 
 FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
@@ -869,6 +840,135 @@ def unique_rel_path(bundle: Path, rel_path: str, frontmatter: dict[str, Any]) ->
     return candidate
 
 
+def _moment(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        text += "T00:00:00+00:00"
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _after_events(at: str, events: list[Any]) -> str:
+    """A changed meaning makes every earlier review stale: move past the newest one."""
+    moment, latest = _moment(at), None
+    for event in events:
+        when = _moment(event.get("at")) if isinstance(event, dict) else None
+        if when is not None and (latest is None or when > latest):
+            latest = when
+    if moment is None or latest is None or latest < moment:
+        return at
+    return (latest + timedelta(seconds=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _event_list(value: Any) -> list[Any]:
+    """``verified`` as a list of events. OKF also accepts one mapping."""
+    if isinstance(value, dict):
+        return [value]
+    return list(value) if isinstance(value, list) else []
+
+
+def is_run_receipt(fm: dict[str, Any]) -> bool:
+    """A walk or grade receipt: the one place where completed/failed is a run outcome."""
+    return fm.get("type") == "AgentNode" and fm.get("role") in RUN_RECEIPT_ROLES
+
+
+def to_v03(fm: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Turn a writer's legacy dict into OKF v0.3 shapes (#365, #366, #369).
+
+    The writers keep building ``timestamp``, ``author``, boolean ``generated``
+    and ``verified``, and ``status: active``. One conversion at write time
+    covers them all:
+
+    * ``generated: {by, at}``. ``by`` is the claimed author, else the
+      scaffolding actor. ``at`` is the legacy timestamp, else now.
+    * ``verified: true`` becomes an event by ``EVIDENCE_ACTOR``, never a
+      ``human:`` one. Earlier events in ``previous`` are kept as history.
+    * ``status`` maps to draft, stable or deprecated. A record word other
+      than ``active`` stays under ``x-sbc-record``. Run outcomes move to
+      ``x-dekc-run``. An unknown word raises: callers must not guess.
+    * Each link carries ``target`` and ``to`` for one release.
+    * ``x-`` keys of ``previous`` that the writer did not set are kept.
+    """
+    out = dict(fm)
+    previous = previous or {}
+    author = out.pop("author", None)
+    stamp = out.pop("timestamp", None)
+    generated = out.pop("generated", None)
+    verified = out.pop("verified", None)
+    word = out.get("status")
+    if isinstance(word, str) and word.strip().lower() in RUN_WORDS:
+        if not is_run_receipt(out):
+            raise ValueError(f"status {word!r} on a concept that is not a walk or grade receipt")
+        out["status"], out[RUN_KEY] = "stable", word
+    elif isinstance(word, str) and word:
+        status, keep = write_status(word)
+        if status is None:
+            raise ValueError(f"unknown status word {word!r}; map it before writing")
+        out["status"] = status
+        if keep:
+            out[RECORD_KEY] = keep
+    events = _event_list(previous.get("verified"))
+    if previous.get("verified") is True and _moment(previous.get("timestamp")):
+        # Legacy machine check, carried forward as the shared migration does.
+        events = [{"by": MIGRATION_ACTOR, "at": str(previous["timestamp"])}]
+    if isinstance(generated, dict) and generated.get("by"):
+        gen = dict(generated)
+    else:
+        at = str(stamp) if stamp else utc_now()
+        gen = {"by": str(author or SCAFFOLD_ACTOR), "at": _after_events(at, events)}
+    out["generated"] = gen
+    if isinstance(verified, (list, dict)):
+        events = _event_list(verified)
+    elif verified is True:
+        events.append({"by": EVIDENCE_ACTOR, "at": gen["at"]})
+    if events:
+        out["verified"] = events
+    for key, value in previous.items():
+        if key == RECORD_KEY and word:
+            continue  # the writer gave a status: its own record word, or none, wins
+        if str(key).startswith("x-") and key not in out:
+            out[key] = value
+    if isinstance(out.get("links"), list):
+        out["links"] = transition_links(out["links"])
+    return out
+
+
+def _meaning(fm: dict[str, Any], body: str) -> str:
+    kept = {k: v for k, v in fm.items() if k not in _MEANING_SKIP and not str(k).startswith("x-")}
+    return json.dumps(kept, sort_keys=True, default=str) + "\n" + body.strip()
+
+
+def reading_body(fm: dict[str, Any], body: str) -> str:
+    """Body without the generated ``## Related`` edge mirror (#369).
+
+    The mirror repeats ``links`` for OKF-only readers. Search, the index and
+    packs already read ``links``, so they read the body without it: scores
+    and pack tokens stay as they were before the mirror.
+    """
+    return strip_mirror(body, fm.get("links"))
+
+
+def save_concept(path: Path, fm: dict[str, Any], body: str) -> None:
+    """Rewrite one concept in v0.3 shapes, with a body link per typed edge (#369)."""
+    if isinstance(fm.get("links"), list):
+        fm = {**fm, "links": transition_links(fm["links"])}
+        body, _ = mirror_body(body, fm["links"])
+    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+
+
+def _has_current_evidence(fm: dict[str, Any]) -> bool:
+    """A ``dekc-evidence/1`` check at or after ``generated.at`` is already there."""
+    at = _moment((fm.get("generated") or {}).get("at"))
+    return any(
+        isinstance(e, dict) and e.get("by") == EVIDENCE_ACTOR
+        and at is not None and (_moment(e.get("at")) or at) >= at
+        for e in fm.get("verified") or []
+    )
+
+
 def write_concept(
     bundle: Path,
     rel_path: str,
@@ -877,30 +977,49 @@ def write_concept(
     *,
     force: bool = False,
 ) -> tuple[Path, str]:
+    """Write one concept in OKF v0.3 shapes.
+
+    Save trap (#365): saving the same meaning again keeps ``generated.at``,
+    so a recorded review stays current. A changed meaning moves it past
+    every earlier review, which then reads as history. That holds for forced
+    writes too. A new ``verified: true`` check is stamped last, at the final
+    ``generated.at``, so it is current when it is written.
+    """
     path = bundle / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
     stable = frontmatter.pop("stable_timestamp", False)
-    if path.is_file() and not force:
+    old_fm: dict[str, Any] = {}
+    old_body = None
+    if path.is_file():
         old_fm, old_body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        for keep in ("timestamp", "wiki_key"):
-            if keep in old_fm and keep in frontmatter and stable:
-                frontmatter[keep] = old_fm[keep]
-
-        def fingerprint(fm: dict[str, Any], b: str) -> str:
-            copy = {k: v for k, v in fm.items() if k != "timestamp"}
-            raw = json.dumps(copy, sort_keys=True, default=str) + "\n" + b.strip()
-            return hashlib.sha256(raw.encode()).hexdigest()
-
-        if fingerprint(old_fm, old_body) == fingerprint(frontmatter, body):
-            return path, "skipped"
-        if stable and "timestamp" in old_fm:
-            frontmatter["timestamp"] = old_fm["timestamp"]
-        fm = {k: v for k, v in frontmatter.items()}
-        path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
-        return path, "updated"
-    fm = {k: v for k, v in frontmatter.items()}
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
-    return path, "created"
+        if stable and "wiki_key" in old_fm and "wiki_key" in frontmatter:
+            frontmatter["wiki_key"] = old_fm["wiki_key"]
+    fresh_check = frontmatter.get("verified") is True
+    fm = to_v03({k: v for k, v in frontmatter.items() if not (k == "verified" and fresh_check)}, old_fm)
+    links = fm.get("links") if isinstance(fm.get("links"), list) else []
+    body, _ = mirror_body(body, links)
+    action = "created"
+    if old_body is not None:
+        action = "updated"
+        try:
+            old_v03 = to_v03(old_fm)
+        except ValueError:
+            old_v03 = old_fm
+        if _meaning(old_v03, reading_body(old_v03, old_body)) != _meaning(fm, reading_body(fm, body)):
+            old_gen = old_fm.get("generated")
+            old_at = old_gen.get("at") if isinstance(old_gen, dict) else old_fm.get("timestamp")
+            base = str(old_at) if stable and old_at else fm["generated"]["at"]
+            fm["generated"]["at"] = _after_events(base, fm.get("verified") or [])
+        else:
+            # Same meaning: keep generated.at, so a recorded check stays current.
+            if isinstance(old_v03.get("generated"), dict) and old_v03["generated"].get("at"):
+                fm["generated"]["at"] = old_v03["generated"]["at"]
+            if not force and not (fresh_check and not _has_current_evidence(fm)):
+                return path, "skipped"
+    if fresh_check and not _has_current_evidence(fm):
+        fm["verified"] = list(fm.get("verified") or []) + [{"by": EVIDENCE_ACTOR, "at": fm["generated"]["at"]}]
+    save_concept(path, fm, body)
+    return path, action
 
 
 _AUTHOR: contextvars.ContextVar[str] = contextvars.ContextVar("dekc_author", default="")
@@ -995,33 +1114,88 @@ def write_knowledge(
     return path, action
 
 
+def add_edge(path: Path, target: str, rel: str, *, author: str | None = None) -> bool:
+    """Add one typed edge to an existing concept and save it in v0.3 shapes.
+
+    A new edge changes the meaning, so ``generated`` moves to now under the
+    claimed author (else the previous one). Returns False when the edge was
+    already there; the file is then left as it is.
+    """
+    if not path.is_file():
+        return False
+    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    before = list(fm.get("links") or [])
+    add_typed_link(fm, target, rel)
+    if fm.get("links") == before:
+        return False
+    old_gen = fm.get("generated") if isinstance(fm.get("generated"), dict) else {}
+    fresh = {k: v for k, v in fm.items() if k not in _MEANING_SKIP}
+    fresh["author"] = (author or "").strip() or _AUTHOR.get() or old_gen.get("by") or SCAFFOLD_ACTOR
+    try:
+        new_fm = to_v03(fresh, fm)
+    except ValueError as exc:
+        # Hold: a status DEKC cannot map. Leave the page as it is; the capture goes on.
+        print(f"held {path}: {exc}", file=sys.stderr)
+        return False
+    save_concept(path, new_fm, body)
+    return True
+
+
 def add_typed_link(fm: dict[str, Any], target: str, rel: str) -> dict[str, Any]:
     links = list(fm.get("links") or [])
     target = target if target.startswith("/") else f"/{target.lstrip('/')}"
     for link in links:
-        if isinstance(link, dict) and link.get("target") == target and link.get("rel") == rel:
+        if isinstance(link, dict) and edge_target(link) == target and link.get("rel") == rel:
             return fm
     links.append({"target": target, "rel": rel})
     fm["links"] = links
     return fm
 
 
+LEGACY_KEY = "x-sbc-legacy"
+
+
+def legacy_comment(meta: dict[str, Any]) -> str:
+    """Old index or log frontmatter, kept whole in one trailing comment.
+
+    Same line the shared migration writes (second-brain-core okf_migrate.py,
+    #364), so a DEKC rewrite and a migration leave the same page.
+    """
+    data = json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str).replace("--", "-\\u002d")
+    return f"<!-- {LEGACY_KEY}: {data} -->"
+
+
+def _first_paragraph(body: str) -> str | None:
+    """The line under the first heading of a v0.3 catalog page: its description."""
+    lines = [ln.strip() for ln in body.splitlines()]
+    for i, line in enumerate(lines):
+        if line.startswith("# "):
+            for nxt in lines[i + 1:]:
+                if not nxt:
+                    continue
+                if nxt.startswith(("- [", "_None", "<!--", "#")) or nxt == "Concepts in this catalog:":
+                    return None
+                return nxt
+    return None
+
+
+def _first_heading(body: str) -> str | None:
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return None
+
+
 def ensure_catalog_index(bundle: Path, catalog: str, title: str | None = None) -> Path:
+    """Catalog page below the bundle root: no frontmatter (OKF v0.3 section 8, #364)."""
     cat_dir = bundle / catalog
     cat_dir.mkdir(parents=True, exist_ok=True)
     index = cat_dir / "index.md"
     if index.is_file():
         return index
     t = title or catalog.replace("-", " ").title()
-    fm = {
-        "type": "Catalog",
-        "title": t,
-        "description": f"Catalog of {t.lower()} concepts",
-        "timestamp": utc_now(),
-        "tags": ["catalog", catalog, "dekc"],
-    }
-    body = f"# {t}\n\nConcepts in this catalog:\n\n_None yet._\n"
-    index.write_text(dump_frontmatter(fm) + "\n" + body, encoding="utf-8")
+    body = f"# {t}\n\nCatalog of {t.lower()} concepts\n\nConcepts in this catalog:\n\n_None yet._\n"
+    index.write_text(body, encoding="utf-8")
     return index
 
 
@@ -1051,21 +1225,40 @@ def _escape_link_label(label: Any) -> str:
 
 
 def refresh_catalog_index(bundle: Path, catalog: str) -> None:
+    """Rewrite one catalog page. A legacy page keeps its legacy shape: only
+    ``/dekc-migrate`` converts it (#364), after the user says yes."""
+    found = render_catalog_index(bundle, catalog)
+    if found and found[1] != found[2]:
+        found[0].write_text(found[2], encoding="utf-8")
+
+
+def render_catalog_index(bundle: Path, catalog: str, *, upgrade: bool = False) -> tuple[Path, str, str] | None:
+    """(page, text now, text to write), in memory. ``upgrade`` converts a legacy
+    page to v0.3; it raises ValueError when the page cannot convert safely."""
     # Refuse catalogs this plugin does not declare, so an outside caller cannot
     # drive this renderer over a sibling plugin's catalog. Note this alone does
     # NOT stabilise a shared bundle -- for a catalog two plugins both declare it
     # passes in both. That is what the annotation scoping below is for.
     if catalog not in CATALOGS:
-        return
+        return None
     cat_dir = bundle / catalog
     if not cat_dir.is_dir():
-        return
-    ensure_catalog_index(bundle, catalog)
+        return None
     index = cat_dir / "index.md"
-    fm, _ = parse_frontmatter(index.read_text(encoding="utf-8"))
-    title = fm.get("title") or catalog.replace("-", " ").title()
-    fm["timestamp"] = fm.get("timestamp") or utc_now()
-    fm.setdefault("type", "Catalog")
+    if not index.is_file():
+        ensure_catalog_index(bundle, catalog)
+    text = index.read_text(encoding="utf-8")
+    fm, old_body = parse_frontmatter(text)
+    legacy = bool(fm) and not upgrade
+    title = fm.get("title") or _first_heading(old_body) or catalog.replace("-", " ").title()
+    description = fm.get("description") or (None if fm else _first_paragraph(old_body)) \
+        or f"Catalog of {str(title).lower()} concepts"
+    keep = re.findall(rf"^<!-- {LEGACY_KEY}: .* -->$", old_body, re.M)
+    if fm and not legacy:
+        # A legacy page: its frontmatter moves, whole, into the comment (#364).
+        if keep:
+            raise ValueError(f"{index}: legacy frontmatter and an {LEGACY_KEY} comment; fix by hand")
+        keep = [legacy_comment(fm)]
     entries = []
     for p in sorted(cat_dir.glob("*.md")):
         if p.name == "index.md":
@@ -1083,32 +1276,124 @@ def refresh_catalog_index(bundle: Path, catalog: str) -> None:
             f" · {layer}" if layer and catalog not in _SAC_SHARED_CATALOGS else ""
         )
         entries.append(f"- [{label}](/{catalog}/{p.name}){suffix}")
-    body = f"# {title}\n\nConcepts in this catalog:\n\n"
-    body += "\n".join(entries) + ("\n" if entries else "_None yet._\n")
-    index.write_text(dump_frontmatter(fm) + "\n" + body, encoding="utf-8")
+    listing = "\n".join(entries) + ("\n" if entries else "_None yet._\n")
+    if legacy:
+        return index, text, dump_frontmatter(fm) + f"\n# {title}\n\nConcepts in this catalog:\n\n" + listing
+    body = f"# {title}\n\n{description}\n\nConcepts in this catalog:\n\n" + listing
+    if keep:
+        body += "\n" + "\n".join(keep) + "\n"
+    return index, text, body
+
+
+_DAY = re.compile(r"^## (\d{4}-\d{2}-\d{2})[ \t]*$", re.M)
+_ENTRY = re.compile(r"^[-*] +(\d{4}-\d{2}-\d{2}(?:T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?)")
+_LEGACY = re.compile(rf"^<!-- {LEGACY_KEY}: .* -->$", re.M)
+_FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
+
+
+def _tidy_day(section: str) -> str:
+    """One day in second-brain-core v0.4.0's log form (okf_migrate.step_log).
+
+    Text before the first entry stays on top. Entries follow, newest first,
+    with no blank line between them. The sort key is the entry's date and time
+    as written, which is the key Core uses, so equal times keep their order.
+    Core rewrites a log in any other form and holds one with our legacy comment.
+    """
+    lines = section.strip("\n").split("\n")
+    intro: list[str] = []
+    blocks: list[list[str]] = []
+    for line in lines[1:]:
+        if _ENTRY.match(line):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+        elif intro or line.strip():
+            intro.append(line)
+    for block in (intro, *blocks):
+        while block and not block[-1].strip():
+            block.pop()
+    blocks.sort(key=lambda b: _ENTRY.match(b[0]).group(1), reverse=True)  # stable for ties
+    body = intro + [ln for b in blocks for ln in b]
+    return "\n".join([lines[0], "", *body]) if body else lines[0]
+
+
+def upgrade_log(text: str) -> str:
+    """A log.md in OKF v0.3 section 9 form: no frontmatter, newest date first.
+
+    Blank lines between entries go. Every other line is kept. Legacy
+    frontmatter goes into the trailing comment. Lines before the first date
+    heading stay on top. A log with a code fence raises ValueError, because
+    sorting could move a line into or out of the fence.
+    """
+    fm, body = parse_frontmatter(text)
+    if _FENCE.search(body):
+        raise ValueError("log.md has a code fence; sorting could move lines across it; fix by hand")
+    comments = _LEGACY.findall(body)
+    body = re.sub(rf"^<!-- {LEGACY_KEY}: .* -->\n?", "", body, flags=re.M)
+    if fm:
+        if comments:
+            raise ValueError(f"log.md: legacy frontmatter and an {LEGACY_KEY} comment; fix by hand")
+        comments = [legacy_comment(fm)]
+    starts = [m.start() for m in _DAY.finditer(body)]
+    head = body[: starts[0]] if starts else body
+    sections = [body[a:b] for a, b in zip(starts, starts[1:] + [len(body)])]
+    sections.sort(key=lambda sec: _DAY.match(sec).group(1), reverse=True)  # stable for equal days
+    head = head.strip("\n") or "# Change log"
+    if not head.lstrip().startswith("# ") and not head.startswith("# "):
+        head = "# Change log\n\n" + head
+    out = head + "\n\n" + "\n\n".join(_tidy_day(sec) for sec in sections)
+    out = out.rstrip("\n") + "\n"
+    if comments:
+        out += "\n" + "\n".join(comments) + "\n"
+    return out
+
+
+def _words(text: str) -> Counter:
+    return Counter(ln for ln in text.splitlines() if ln.strip())
 
 
 def append_log(bundle: Path, message: str) -> None:
+    """Add an entry under today's heading. Newest date first (OKF v0.3 section 9)."""
     log = bundle / "log.md"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    entry = f"- {utc_now()}: {message}\n"
-    if not log.is_file():
-        log.write_text(
-            f"---\ntitle: Change log\ndescription: DEKC knowledge bundle log\ntimestamp: {utc_now()}\ntags: [dekc, log]\n---\n\n# Change log\n\n## {today}\n\n{entry}",
-            encoding="utf-8",
-        )
+    entry = f"- {utc_now()}: {message}"
+    text = log.read_text(encoding="utf-8") if log.is_file() else "# Change log\n"
+    if text.startswith("---"):
+        # A legacy log keeps its shape and order until /dekc-migrate (#364).
+        heading = f"## {today}"
+        if re.search(rf"^{heading}[ \t]*$", text, re.M):
+            text = re.sub(rf"^{heading}[ \t]*\n", lambda _m: f"{heading}\n\n{entry}\n", text, count=1, flags=re.M)
+            text = re.sub(r"\n{3,}", "\n\n", text)
+        else:
+            text = text.rstrip() + f"\n\n{heading}\n\n{entry}\n"
+        log.write_text(text, encoding="utf-8")
         return
-    text = log.read_text(encoding="utf-8")
-    heading = f"## {today}"
-    if heading in text:
-        text = text.replace(heading + "\n", heading + "\n\n" + entry, 1)
-        text = re.sub(r"\n{3,}", "\n\n", text)
+    found = re.search(rf"^## {today}[ \t]*$", text, re.M)
+    if found:
+        # Before today's first entry: after any text that opens the day, and
+        # first among entries with the same time.
+        ends = [m.start() for m in (_DAY.search(text, found.end()), _LEGACY.search(text, found.end())) if m]
+        day_end = min(ends, default=len(text))
+        first = re.compile(r"^[-*] +\d{4}-", re.M).search(text, found.end(), day_end)
+        cut = first.start() if first else day_end
+        text = f"{text[:cut].rstrip(chr(10))}\n{entry}\n{text[cut:]}"
     else:
-        text = text.rstrip() + f"\n\n{heading}\n\n{entry}"
-    log.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        first = _DAY.search(text) or _LEGACY.search(text)
+        cut = first.start() if first else len(text)
+        text = f"{text[:cut].rstrip(chr(10))}\n\n## {today}\n\n{entry}\n\n{text[cut:]}"
+    try:
+        tidy = upgrade_log(text)  # the whole log, so an older day in the old form is fixed too
+    except ValueError:
+        tidy = text
+    if _words(tidy) != _words(text):  # tidying only drops blank lines
+        tidy = text
+    log.write_text(tidy if tidy.endswith("\n") else tidy + "\n", encoding="utf-8")
 
 
 def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> None:
+    # Only an empty folder declares 0.3 at once. A folder that already holds
+    # pages declares it after /dekc-migrate validates them (#368).
+    empty = not bundle.is_dir() or not any(bundle.rglob("*.md"))
     bundle.mkdir(parents=True, exist_ok=True)
     for catalog in CATALOGS:
         ensure_catalog_index(bundle, catalog)
@@ -1136,14 +1421,15 @@ def ensure_bundle(bundle: Path, title: str = "Data Engineering Knowledge") -> No
         catalogs_md = "\n".join(
             f"- [{c.replace('-', ' ').title()}](/{c}/index.md)" for c in CATALOGS if c != "packs"
         )
-        content = f"""---
-okf_version: "0.2"
-title: {title}
-description: Data Engineering Knowledge Capture bundle — schemas, lineage, medallion layers, semantic models, and business glossary as an OKF graph. Depends on PKC + OKF.
-timestamp: {utc_now()}
-tags: [dekc, pkc, okf, data-engineering, medallion]
-depends_on: [project-knowledge-capture, okf-graph-eng]
----
+        root_fm = {
+            "okf_version": "0.3" if empty else "0.2",
+            "title": title,
+            "description": "Data Engineering Knowledge Capture bundle — schemas, lineage, medallion layers, semantic models, and business glossary as an OKF graph. Depends on PKC + OKF.",
+            "tags": ["dekc", "pkc", "okf", "data-engineering", "medallion"],
+            "depends_on": ["project-knowledge-capture", "okf-graph-eng"],
+        }
+        # An empty bundle is written by v0.3 writers only, so it declares 0.3 (#368).
+        content = dump_frontmatter(root_fm) + f"""
 
 # {title}
 
@@ -1364,10 +1650,11 @@ def list_concepts(
             if not (fm_tags & tag_set):
                 continue
         if since:
-            ts = str(fm.get("timestamp") or "")
+            gen = fm.get("generated")
+            ts = str((gen.get("at") if isinstance(gen, dict) else None) or fm.get("timestamp") or "")
             if ts < since:
                 continue
-        out.append((path, fm, body))
+        out.append((path, fm, reading_body(fm, body)))
     return out
 
 

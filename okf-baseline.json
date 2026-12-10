@@ -1,0 +1,9 @@
+{
+  "bundles": {
+    "sample-knowledge": {
+      "errors": [],
+      "warnings": []
+    }
+  },
+  "validator": "open-knowledge-format/open-knowledge-format@527e81aff55992be21507e97004286789126f88c"
+}

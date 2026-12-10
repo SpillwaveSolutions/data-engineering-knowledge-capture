@@ -13,22 +13,36 @@ target_layer: bronze
 idempotent: true
 watermark_column: ""
 checkpoint: ""
-tags: [ingestion, job, file_drop, bronze, dekc]
+tags:
+  - ingestion
+  - job
+  - file_drop
+  - bronze
+  - dekc
 timestamp: "2026-08-09T12:26:46Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: ingest-product-catalog-sftp-load
 truth_state: current
 links:
-- target: /layers/bronze.md
-  rel: writes_to
-- target: /layers/bronze.md
-  rel: layered_as
-- target: /sources/product-catalog-sftp.md
-  rel: ingests_from
-- target: /sources/product-catalog-sftp.md
-  rel: reads_from
+  - target: /layers/bronze.md
+    to: /layers/bronze.md
+    rel: writes_to
+  - target: /layers/bronze.md
+    to: /layers/bronze.md
+    rel: layered_as
+  - target: /sources/product-catalog-sftp.md
+    to: /sources/product-catalog-sftp.md
+    rel: ingests_from
+  - target: /sources/product-catalog-sftp.md
+    to: /sources/product-catalog-sftp.md
+    rel: reads_from
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T12:26:46Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # product-catalog-sftp-load
@@ -61,3 +75,8 @@ flowchart LR
   JOB --> LAND[bronze landing]
   JOB --> DQ[Optional DQ]
 ```
+
+## Related
+
+- writes_to: [bronze](/layers/bronze.md)
+- ingests_from: [product-catalog-sftp](/sources/product-catalog-sftp.md)

@@ -4,17 +4,28 @@ title: orders-stream-landing-component
 description: component diagram for ingestion job /ingestion/orders-stream-landing.md
 diagram_kind: component
 language: mermaid
-tags: [diagram, component, mermaid, dekc]
+tags:
+  - diagram
+  - component
+  - mermaid
+  - dekc
 timestamp: "2026-08-09T12:26:46Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: diagram-component-orders-stream-landing-component
 truth_state: current
-subjects: [/ingestion/orders-stream-landing.md]
+subjects:
+  - /ingestion/orders-stream-landing.md
 links:
-- target: /ingestion/orders-stream-landing.md
-  rel: documents
+  - target: /ingestion/orders-stream-landing.md
+    to: /ingestion/orders-stream-landing.md
+    rel: documents
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T12:26:46Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # orders-stream-landing-component

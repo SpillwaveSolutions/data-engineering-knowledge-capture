@@ -256,6 +256,9 @@ class TestWorkflowAndSemanticBody(unittest.TestCase):
             capture_output=True,
             text=True,
             env={**os.environ, "SECOND_BRAIN_IDENTITY": AUTHOR},
+            # Not the repo root: there the bundle falls back to the shipped
+            # sample-knowledge, and ensure_bundle wrote catalogs into it.
+            cwd=tempfile.mkdtemp(),
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("0.4.0", proc.stderr + proc.stdout)

@@ -5,13 +5,20 @@ description: Progressive disclosure pack for /tables/gold-order-daily.md
 focus: /tables/gold-order-daily.md
 hops: 2
 node_count: 4
-tags: [pack, dekc]
+tags:
+  - pack
+  - dekc
 timestamp: "2026-08-09T10:28:10Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: pack-gold-order-daily
 truth_state: current
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T10:28:10Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # Context pack: gold-order-daily

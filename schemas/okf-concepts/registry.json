@@ -1,7 +1,7 @@
 {
   "name": "dekc-okf-concept-schemas",
   "version": "0.3.0",
-  "okf_version": "0.2",
+  "okf_version": "0.3",
   "description": "DEKC data-plane nouns. AgentNode and orchestration graphs live in AGER; ContextPack in okf-plugin; visual artifacts in SAC.",
   "base": "BaseConcept.schema.json",
   "concepts": [

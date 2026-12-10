@@ -1,6 +1,50 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-08
+
+OKF v0.3 (planning-board #391). Built and tested against second-brain-core
+v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/OKF_V03.md).
+
+### Changed
+
+- Writers store OKF v0.3 shapes: `generated: {by, at}`, `verified` events,
+  `status` draft, stable or deprecated (#365, #366). One conversion in
+  `write_concept` covers every writer. A capture with SQL, columns or a source
+  URI records a `dekc-evidence/1` check, never a `human:` one. Saving the same
+  meaning keeps `generated.at`.
+- Walk and grade outcomes move to `x-dekc-run`. Record words move to
+  `x-sbc-record`.
+- Frontmatter goes through the shared YAML-safe writer (`okf_v03.py`, #363).
+  The reader now ends a nested map at its own indent.
+- Each typed edge has `target` and `to`, and a `## Related` body link (#369).
+  Search, the index (schema 2) and packs read the body without that mirror.
+- Catalog `index.md` and `log.md` have no frontmatter. `log.md` puts the
+  newest date first (#364). A new bundle declares `okf_version: "0.3"`.
+- Concept schemas type the v0.3 shapes.
+- `sample-knowledge` is migrated: OKF's validator reports 0 errors and
+  0 warnings (was 33 and 246).
+
+### Added
+
+- `dekc_migrate.py` and `/dekc-migrate`: the DEKC pass, second-brain-core's
+  one-pass migration, and the `okf_version` declaration after strict
+  validation. Uses the second-brain-core Haiku and Codex checkers and files
+  tickets on this repository.
+- SessionStart offer (`dekc-hook-migrate-offer.sh`, Claude and Codex). Silent
+  unless the bundle needs the migration.
+- OKF's own validator in CI against `okf-baseline.json` (#367).
+- `tests/test_okf_v03.py`, and `tests/fixtures/okf-v02-sample` (the untouched
+  0.5.3 sample).
+
+### Fixed
+
+- `log.md` is written in second-brain-core's form: newest entry first, no
+  blank line between entries. Core v0.4.0 holds a migrated log in any other
+  form, so `declare` refused every migrated bundle. Text that opens a day
+  stays above the entries. An append tidies older days too. A log with a code
+  fence is held, not sorted. CI checks that the copied `okf_*.py` helpers match
+  the pinned Core.
+- `test_workflow_errors` no longer writes catalogs into `sample-knowledge`.
 
 ## 0.5.3 — 2026-09-12
 

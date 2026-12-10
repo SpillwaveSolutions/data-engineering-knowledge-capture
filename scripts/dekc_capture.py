@@ -11,13 +11,14 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
+    _MEANING_SKIP,
+    add_edge,
     add_typed_link,
     append_log,
     attach_identity,
     capture_truth_state,
     capture_verified,
     concept_ref,
-    dump_frontmatter,
     ensure_bundle,
     looks_like_view,
     parse_frontmatter,
@@ -102,6 +103,9 @@ def merge_schema_contains(
     bullet = f"- [{child_name}]({child_ref})"
     if spath.is_file():
         fm, body = parse_frontmatter(spath.read_text(encoding="utf-8"))
+        # A new edge is a new meaning: drop the old provenance so the write
+        # stamps a fresh generated under the claimed author (as add_edge does).
+        fm = {k: v for k, v in fm.items() if k not in _MEANING_SKIP}
         add_typed_link(fm, child_ref, "contains")
         if bullet not in body:
             body = body.rstrip() + f"\n{bullet}\n"
@@ -821,12 +825,7 @@ def capture_lineage_path(
 
 
 def _patch_hop(bundle: Path, src_ref: str, dst_ref: str, rel: str) -> None:
-    path = bundle / src_ref.lstrip("/")
-    if not path.is_file():
-        return
-    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    add_typed_link(fm, dst_ref, rel)
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+    add_edge(bundle / src_ref.lstrip("/"), dst_ref, rel)
 
 
 def _patch_feed(bundle: Path, src_ref: str, dst_ref: str) -> None:
@@ -929,12 +928,7 @@ def capture_glossary_term(
 
 
 def _patch_rel(bundle: Path, src_ref: str, dst_ref: str, rel: str) -> None:
-    path = bundle / src_ref.lstrip("/")
-    if not path.is_file():
-        return
-    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    add_typed_link(fm, dst_ref, rel)
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+    add_edge(bundle / src_ref.lstrip("/"), dst_ref, rel)
 
 
 def _print_results(results: list[tuple[str, str]], as_json: bool) -> None:
