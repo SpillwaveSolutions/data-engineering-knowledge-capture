@@ -408,5 +408,34 @@ class TestViewsAndFabricWalk(unittest.TestCase):
         self.assertGreater(report_all["scope"]["concept_count"], report["scope"]["concept_count"])
 
 
+class TestSchemaQualifiedWalk(unittest.TestCase):
+    """#392: schema-qualified refs resolve to the pages the walk writes."""
+
+    def test_medallion_lake_has_no_phantom_tables_and_real_lineage(self):
+        from dekc_walk import walk_lake
+
+        lake = Path(tempfile.mkdtemp())
+        files = {
+            "bronze/landing/pings_raw.sql": "CREATE TABLE bronze.pings_raw (id INT);",
+            "silver/curated/trips.sql": "-- sessionized from pings\n"
+                                        "CREATE OR REPLACE TABLE silver.trips AS SELECT * FROM bronze.pings_raw;",
+            "gold/marts/miles.sql": "CREATE TABLE gold.miles AS SELECT * FROM silver.trips t JOIN fuel f ON 1=1;",
+        }
+        for rel, sql in files.items():
+            (lake / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lake / rel).write_text(sql)
+        bundle = Path(tempfile.mkdtemp()) / "knowledge"
+        self.assertEqual(walk_lake(lake, bundle).errors, [])
+        tables = sorted(p.stem for p in (bundle / "tables").glob("*-*.md"))
+        # gold/ is read before silver/, and "fuel" is the only unwritten read.
+        self.assertEqual(tables, ["bronze-fuel", "bronze-pings-raw", "gold-miles", "silver-trips"])
+
+        fm, _ = parse_frontmatter((bundle / "queries" / "miles.md").read_text())
+        reads = sorted(l["target"] for l in fm.get("links") or [] if l["target"].startswith("/tables/"))
+        self.assertEqual(reads, ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
+        for target in reads:
+            self.assertTrue((bundle / target.lstrip("/")).is_file(), target)
+
+
 if __name__ == "__main__":
     unittest.main()
