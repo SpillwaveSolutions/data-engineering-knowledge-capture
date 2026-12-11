@@ -653,20 +653,22 @@ class SimonReview(unittest.TestCase):
     def test_wrapped_values_are_held(self):
         for fm in ("description: first part\n  second part", "description:\n  first part\n  second part",
                    "meta:\n  k: first\n    second", "meta:\n  notes: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2",
-                   "timestamp: 2026-02-30", "meta:\n  k: 1\n  k: 2", "a: &x 1\nb: *x",
-                   "description: |+\n  kept\n\n", "version: 1.10", "id: 007"):
+                   "meta:\n  k: 1\n  k: 2", "a: &x 1\nb: *x",
+                   "description: |+\n  kept\n\n", "version: 1.10", "id: 007",
+                   "meta:\n  version: 1.10", "tags:\n  - 007"):
             self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\ntitle: X\n---\nbody\n"), fm)
 
     @unittest.skipUnless(m.yaml, "needs PyYAML")
     def test_block_scalars_the_reader_keeps_are_not_held(self):
-        for fm in ("description: >\n  folded text", "description: |\n  line one\n  line two", "name: 'padded  '"):
+        for fm in ("description: >\n  folded text", "description: |\n  line one\n  line two", "name: 'padded  '",
+                   "timestamp: 2026-02-30"):
             self.assertIsNone(m._frontmatter_doubt(f"---\ntitle: X\n{fm}\n---\nbody\n"), fm)
 
     def test_without_pyyaml_every_multi_line_scalar_is_held(self):
         real, m.yaml = m.yaml, None
         try:
             self.assertIsNotNone(m._frontmatter_doubt("---\ndescription:\n  first part\n---\nb\n"))
-            for fm in ("meta:\n  k: first\n    second", "tags:\n  - a", "description: |\n  # heading"):
+            for fm in ("meta:\n  k: first\n    second", "tags:\n  - a", "description: |\n  # heading", 'title: "first\n# second"'):
                 self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\n---\nb\n"), fm)
         finally:
             m.yaml = real

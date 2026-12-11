@@ -119,6 +119,8 @@ def _frontmatter_doubt(text: str) -> str | None:
             continue
         found = _TOP_KEY.match(line)
         raw = line[found.end():].strip() if found else ""
+        if yaml is None and raw[:1] in ("'", '"') and (len(raw) < 2 or raw[-1] != raw[0]):
+            return f"frontmatter value of {found.group(1)!r} opens a quote it does not close"
         val = fm.get(found.group(1)) if found else None
         if isinstance(val, (int, float)) and not isinstance(val, bool) and str(val) != raw:
             return f"frontmatter number {found.group(1)!r} would not keep its text {raw[:20]!r}"
@@ -143,8 +145,8 @@ def _frontmatter_doubt(text: str) -> str | None:
 
 
 if yaml is not None:
-    class _StrictLoader(yaml.SafeLoader):
-        """SafeLoader that refuses a duplicate key at any depth and any alias."""
+    class _StrictLoader(yaml.BaseLoader):
+        """Reads every scalar as its source text, and refuses a duplicate key at any depth and any alias."""
 
         def construct_mapping(self, node, deep=False):
             keys = [self.construct_object(k, deep=True) for k, _ in node.value]
