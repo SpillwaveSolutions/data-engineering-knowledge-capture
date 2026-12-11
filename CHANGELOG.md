@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+Stemming fix (stacked on the #406 BM25 search fix). What changes for you:
+
+- **Real stemming.** The old suffix chopper stripped "es" before "s" and
+  never restored a final "e", so "table"/"tables", "pipeline"/"pipelines",
+  "database"/"databases", "source"/"sources" and "schedule"/"scheduled" were
+  different tokens and never matched each other (13 of 15 common pairs
+  split). BM25 now uses Porter2 (Snowball English) from the new stdlib-only
+  `scripts/okf_stem.py`, on both the index and the query side. Identifiers
+  (`fct_orders`, `gold.orders`, `dbt-core`) stay whole next to their
+  stemmed parts.
+
+### Methodology
+
+- `okf_stem.py` matches snowballstemmer 2.2.0 on all 42,646 words of
+  snowball-data's english/voc.txt. The same file (sha256 8ec784f0) ships in
+  SAC, PKC, RKC and DEKC.
+- Two new tests fail on the base branch and pass here. "if", "ie" and "tif"
+  still match nothing in pages that say "notify" and "diff", on both rankers.
+- Ranking changes, so this needs a retrieval-lab score (DEKC read, under
+  #392) and a Tech Council review before merge.
+
 Search fix (planning-board #406, #392). What changes for you:
 
 - **BM25 is the default.** `dekc_search.py` ranked with AND-matched raw

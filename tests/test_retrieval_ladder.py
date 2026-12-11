@@ -272,5 +272,57 @@ class TestWholeWordBM25(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, (args, proc.stdout, proc.stderr))
             self.assertIn("bundle not found", proc.stderr)
 
+
+class TestStemmingAndWholeWords(unittest.TestCase):
+    """Porter2 stemming on index and query; "if" never matches notify/diff;
+    identifiers stay whole next to their stemmed parts."""
+
+    PAIRS = [("table", "tables"), ("pipeline", "pipelines"), ("class", "classes"),
+             ("process", "processes"), ("create", "created"), ("query", "queries"),
+             ("source", "sources"), ("database", "databases"), ("schedule", "scheduled"),
+             ("use", "used"), ("run", "running"), ("status", "statuses")]
+
+    def test_frozen_porter2_stems(self):
+        import okf_stem
+        frozen = {"tables": "tabl", "table": "tabl", "pipelines": "pipelin", "databases": "databas",
+                  "scheduled": "schedul", "queries": "queri", "created": "creat", "orders": "order",
+                  "notify": "notifi", "diff": "diff", "logging": "log", "catalog": "catalog"}
+        for word, want in frozen.items():
+            self.assertEqual(okf_stem.stem(word), want, word)
+
+    def test_inflections_share_one_token(self):
+        import dekc_rank
+        for a, b in self.PAIRS:
+            self.assertEqual(dekc_rank.tokenize(a), dekc_rank.tokenize(b), (a, b))
+        self.assertEqual(dekc_rank.tokenize("if it is a"), [])
+        toks = dekc_rank.tokenize("fct_orders gold.orders dbt-core")
+        for t in ("fct_orders", "gold.orders", "dbt-core", "fct", "order", "gold", "dbt", "core"):
+            self.assertIn(t, toks, t)
+
+    def _bundle(self) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "tables").mkdir()
+        rows = {"notifier": ("Notifier", "We notify owners and diff the tables nightly."),
+                "gate": ("Gate", "Runs if the pipeline was created.")}
+        for slug, (title, body) in rows.items():
+            (tmp / f"tables/{slug}.md").write_text(
+                f"---\ntype: Table\ntitle: {title}\n---\n# {title}\n{body}\n", encoding="utf-8")
+        return tmp
+
+    def test_if_never_matches_notify_or_diff(self):
+        b = self._bundle()
+        for rank in ("bm25", "terms"):
+            for q in ("if", "ie", "tif"):
+                self.assertEqual(search(b, q, limit=5, rank=rank, use_index=False, use_rg=False)[0], [], (rank, q))
+
+    def test_search_matches_inflected_forms(self):
+        b = self._bundle()
+        hits, _ = search(b, "table", limit=5, use_index=False, use_rg=False)
+        self.assertEqual([h["path"] for h in hits], ["/tables/notifier.md"])
+        hits, _ = search(b, "pipelines", limit=5, use_index=False, use_rg=False)
+        self.assertEqual([h["path"] for h in hits], ["/tables/gate.md"])
+
+
 if __name__ == "__main__":
     unittest.main()

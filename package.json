@@ -23,7 +23,7 @@
     "brain": "python3 scripts/dekc_brain.py revenue --intent design-report --bundle sample-knowledge",
     "schemas": "python3 scripts/dekc_schemas.py list",
     "index": "python3 scripts/dekc_index.py --repo . --bundle sample-knowledge build",
-    "py:compile": "python3 -m py_compile scripts/dekc_*.py scripts/brain_session.py"
+    "py:compile": "python3 -m py_compile scripts/dekc_*.py scripts/okf_stem.py scripts/brain_session.py"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",
