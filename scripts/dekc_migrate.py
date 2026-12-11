@@ -96,9 +96,16 @@ def _frontmatter_doubt(text: str) -> str | None:
     m = FRONTMATTER_RE.match(text)
     if not m:
         return None
+    fm, _ = parse_frontmatter(text)
     keys: list[str] = []
     for line in m.group(1).splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or line[:1] in (" ", "\t", "-"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[:1] in (" ", "\t", "-"):
+            # A list item or a nested map is read back; a wrapped or block
+            # scalar is not, and its later lines would be lost (#391 review).
+            if keys and not isinstance(fm.get(keys[-1]), (list, dict)):
+                return f"frontmatter value of {keys[-1]!r} spans lines the reader drops"
             continue
         found = _TOP_KEY.match(line)
         if not found:
@@ -107,7 +114,6 @@ def _frontmatter_doubt(text: str) -> str | None:
     dupes = sorted({k for k in keys if keys.count(k) > 1})
     if dupes:
         return f"duplicate frontmatter key: {', '.join(dupes)}"
-    fm, _ = parse_frontmatter(text)
     if set(fm) != set(keys):
         return "frontmatter would not read back the same"
     return None
@@ -238,14 +244,23 @@ def _open_work(bundle: Path, sbc: Path | None) -> str | None:
         return f"the DEKC pass has {len(plan['holds'])} held and {len(plan['changes'])} pending pages"
     if sbc is None:
         return "second-brain-core is not installed, so its plan cannot be checked"
-    out = subprocess.run(
+    proc = subprocess.run(
         [sys.executable, str(sbc / "okf_migrate.py"), "plan", "--bundle", str(bundle)],
         capture_output=True, text=True, check=False,
-    ).stdout
+    )
     try:
-        shared = json.loads(out)
+        shared = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return "the shared plan printed no report"
+        shared = None
+    # Fail closed (#391 review): exit 0 is clean and exit 1 means holds; any other
+    # exit, or an error report, is open work, never "no holds".
+    bad = not isinstance(shared, dict) or any(shared.get(k) for k in ("error", "rollback", "warning"))
+    if proc.returncode not in (0, 1) or bad:
+        why = (shared.get("error") or shared.get("warning") or "rollback") if isinstance(shared, dict) \
+            else (proc.stderr.strip()[-200:] or "no report")
+        return f"the shared plan failed (exit {proc.returncode}): {why}"
+    if (shared.get("retrieval_check") or {}).get("recall_ready") is False:
+        return "the shared plan says retrieval is not ready"
     # The root okf_version line is the one hold that declare itself resolves.
     holds = [h for h in shared.get("holds") or []
              if not (h.get("path") == "/index.md" and "okf_version" in str(h.get("reason")))]
