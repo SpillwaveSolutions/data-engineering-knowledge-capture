@@ -46,6 +46,26 @@ v0.4.0 (`0c45aec`), the release that ships OKF v0.3. See [docs/OKF_V03.md](docs/
   the pinned Core.
 - `test_workflow_errors` no longer writes catalogs into `sample-knowledge`.
 
+Search fix (planning-board #406, #392). What changes for you:
+
+- **BM25 is the default.** `dekc_search.py` ranked with AND-matched raw
+  substring counts ("log" matched "catalog"). The new default
+  (`scripts/dekc_rank.py`) is OR-semantics BM25 over every concept with
+  whole-bundle statistics. `--rank terms` keeps the legacy match.
+- **Whole words and stop words** in both rankers.
+- **Metadata is not content.** Only title, description, tags and body are
+  scored, so status and trust keys cannot reorder results.
+
+### Methodology
+
+- New tests fail on main and pass here (BM25 default with OR semantics,
+  substrings and stop words match nothing, trust keys inert). Ladder tests
+  now pass `rank="terms"`, since the ladder only serves that ranker.
+- DEKC has never been benchmarked. The first measurement (planning-board
+  #392) runs on this ranker under the #406 method.
+
+## Unreleased
+
 ## 0.5.3 — 2026-09-12
 
 Breadth-first reverse-engineering plan, matching SAC 0.5.6’s plan → task list →

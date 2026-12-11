@@ -1,6 +1,6 @@
 ---
 name: dekc-search
-description: Full-text search over the DEKC knowledge bundle (AND terms, type filters). Use when finding tables, lineage, or metrics by keyword.
+description: Full-text search over the DEKC knowledge bundle (BM25 over whole words, type filters). Use when finding tables, lineage, or metrics by keyword.
 ---
 
 # Search
@@ -8,15 +8,18 @@ description: Full-text search over the DEKC knowledge bundle (AND terms, type fi
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" "revenue" --repo .
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --type Table,Metric --json
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --engine index
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --no-index --rg
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --engine scan
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --engine index
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --no-index --rg
 ```
 
-AND semantics across terms. Scores title > description > tags > body
-(`title×10 / description×5 / tags×4 / min(body,8)`).
+Default `--rank bm25` (`scripts/dekc_rank.py`): OR-semantics BM25 over every
+concept with whole-bundle statistics, whole word tokens (identifiers such as
+`fct_orders` kept whole and split), English stop words dropped. Only title,
+description, tags and body are scored; status and trust keys never are.
 
-Ladder: SQLite index → ripgrep → full scan. Ranking stays in Python, so
+`--rank terms` is the legacy AND match: whole words, stop words dropped,
+`title×10 / description×5 / tags×4 / min(body,8)`. Its ladder is SQLite
+index → ripgrep → full scan. Ranking stays in Python, so
 `--engine scan` and the index path return the same scores. `--engine fts`
 uses FTS5 MATCH (prefix tokens; not score-identical). Missing index or rg
 is not an error. See `/dekc-index`.

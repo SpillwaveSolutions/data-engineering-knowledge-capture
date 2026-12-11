@@ -31,10 +31,18 @@ from dekc_common import (  # noqa: E402
     rg_list_files,
 )
 from dekc_index import open_graph  # noqa: E402
+import dekc_rank  # noqa: E402
 
 
 def tokenize(q: str) -> list[str]:
-    return [t for t in re.split(r"\s+", q.strip().lower()) if t]
+    """Whole-word terms for ``--rank terms``: word tokens, stop words dropped."""
+    out = [t for t in re.findall(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9]", q.lower()) if t not in dekc_rank.STOP]
+    return list(dict.fromkeys(out))
+
+
+def _count(hay: str, term: str) -> int:
+    """Whole-word occurrences of ``term`` in ``hay`` (both lowercase)."""
+    return len(re.findall(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", hay))
 
 
 def candidate_files(
@@ -95,7 +103,10 @@ def search(
     use_rg: bool | None = None,
     use_index: bool | None = None,
     index_engine: str = "index",
+    rank: str = "bm25",
 ) -> tuple[list[dict[str, Any]], str]:
+    if rank == "bm25":
+        return _search_bm25(bundle, query, types=types, limit=limit, path_prefix=path_prefix), "scan"
     terms = tokenize(query)
     if not terms:
         return [], "scan"
@@ -133,13 +144,13 @@ def search(
         hits: list[str] = []
         missing = False
         for term in terms:
-            if term not in full:
+            if not _count(full, term):
                 missing = True
                 break
-            c_title = hay_title.count(term)
-            c_desc = hay_desc.count(term)
-            c_tags = hay_tags.count(term)
-            c_body = hay_body.count(term)
+            c_title = _count(hay_title, term)
+            c_desc = _count(hay_desc, term)
+            c_tags = _count(hay_tags, term)
+            c_body = _count(hay_body, term)
             score += c_title * 10 + c_desc * 5 + c_tags * 4 + min(c_body, 8)
             if c_title:
                 hits.append("title")
@@ -171,13 +182,62 @@ def search(
     return results[:limit], engine
 
 
+def _search_bm25(
+    bundle: Path,
+    query: str,
+    *,
+    types: list[str] | None,
+    limit: int,
+    path_prefix: str | None,
+) -> list[dict[str, Any]]:
+    """OR-semantics BM25 over every concept (dekc_rank). Statistics cover the
+    whole bundle; type and prefix filters apply to the ranked list."""
+    type_filter = {t.lower() for t in (types or []) if t}
+    prefix = (path_prefix or "").lstrip("/")
+    notes: dict[str, tuple[dict, str]] = {}
+    stems: dict[str, str] = {}
+    for path in iter_concept_paths(bundle):
+        rel = "/" + path.relative_to(bundle).as_posix()
+        try:
+            fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        notes[rel] = (fm, body)
+        stems[rel] = path.stem
+    terms = tokenize(query)
+    results: list[dict[str, Any]] = []
+    for rel, score in dekc_rank.rank(notes, query):
+        if prefix and not rel.lstrip("/").startswith(prefix):
+            continue
+        fm, body = notes[rel]
+        ctype = str(fm.get("type") or "Unknown")
+        if type_filter and ctype.lower() not in type_filter:
+            continue
+        results.append(
+            {
+                "path": rel,
+                "type": ctype,
+                "title": fm.get("title") or stems[rel],
+                "description": fm.get("description") or "",
+                "status": fm.get("status"),
+                "layer": fm.get("layer"),
+                "score": round(score, 4),
+                "hits": [],
+                "snippet": _snippet(body or str(fm.get("description") or ""), terms),
+            }
+        )
+        if len(results) >= limit:
+            break
+    return results
+
+
 def _snippet(body: str, terms: list[str], width: int = 160) -> str:
     low = body.lower()
     pos = -1
     for t in terms:
-        i = low.find(t)
-        if i >= 0:
-            pos = i
+        m = re.search(r"(?<![a-z0-9])" + re.escape(t), low)
+        if m:
+            pos = m.start()
             break
     if pos < 0:
         text = re.sub(r"\s+", " ", body).strip()
@@ -213,7 +273,7 @@ def render(results: list[dict[str, Any]], query: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DEKC full-text search")
-    parser.add_argument("query", help="Search terms (AND)")
+    parser.add_argument("query", help="Search question or terms")
     parser.add_argument("--repo", default=".")
     parser.add_argument("--bundle", default=None)
     parser.add_argument("--type", dest="types", default=None, help="Comma-separated types")
@@ -221,6 +281,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prefix", default=None, help="Path prefix filter e.g. tables/")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--rebuild", action="store_true", help="Force-rebuild the SQLite index first")
+    parser.add_argument(
+        "--rank",
+        choices=("bm25", "terms"),
+        default="bm25",
+        help="bm25 (default): OR-semantics BM25 over every concept, whole words, stop words "
+        "dropped, whole-bundle statistics. terms: legacy AND-matched whole-word counts "
+        "over index/rg candidates.",
+    )
     parser.add_argument(
         "--rg",
         action="store_true",
@@ -244,9 +312,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    bundle = resolve_knowledge_root(Path(args.repo).resolve(), args.bundle)
-    if not bundle.is_dir():
-        print(f"error: bundle not found: {bundle}", file=sys.stderr)
+    bundle = resolve_knowledge_root(Path(args.repo).resolve(), args.bundle, strict=True)
+    if not (bundle.is_dir() and (bundle / "index.md").is_file()):
+        print(f"error: bundle not found: {bundle} (no index.md). Pass --bundle; "
+              "search never falls back to another folder.", file=sys.stderr)
         return 1
 
     if args.rg and args.no_rg:
@@ -298,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         use_rg=use_rg,
         use_index=use_index,
         index_engine=index_engine,
+        rank=args.rank,
     )
 
     if args.json:

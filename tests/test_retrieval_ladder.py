@@ -40,8 +40,8 @@ class TestRipgrepAccelerator(unittest.TestCase):
         self.assertEqual(Path(find_rg()).resolve(), FAKE_RG.resolve())
 
     def test_search_rg_matches_scan_ranking(self):
-        scan, scan_engine = search(SAMPLE, "revenue", limit=10, use_rg=False, use_index=False)
-        accel, accel_engine = search(SAMPLE, "revenue", limit=10, use_rg=True, use_index=False)
+        scan, scan_engine = search(SAMPLE, "revenue", limit=10, use_rg=False, use_index=False, rank="terms")
+        accel, accel_engine = search(SAMPLE, "revenue", limit=10, use_rg=True, use_index=False, rank="terms")
         self.assertGreaterEqual(len(scan), 1)
         self.assertEqual([h["path"] for h in scan], [h["path"] for h in accel])
         self.assertEqual([h["score"] for h in scan], [h["score"] for h in accel])
@@ -154,8 +154,8 @@ class TestSqliteIndex(unittest.TestCase):
         self.assertEqual(second.unchanged, 2)
 
     def test_search_index_matches_scan(self):
-        scan, scan_engine = search(self.tmp, "revenue", use_index=False, use_rg=False)
-        idx, idx_engine = search(self.tmp, "revenue", use_index=True, use_rg=False)
+        scan, scan_engine = search(self.tmp, "revenue", use_index=False, use_rg=False, rank="terms")
+        idx, idx_engine = search(self.tmp, "revenue", use_index=True, use_rg=False, rank="terms")
         self.assertEqual(idx_engine, "index")
         self.assertEqual(scan_engine, "scan")
         self.assertGreaterEqual(len(scan), 1)
@@ -215,6 +215,62 @@ class TestSampleSearchCompat(unittest.TestCase):
         self.assertTrue(hits)
         self.assertIn(engine, {"index", "rg", "scan"})
 
+
+
+class TestWholeWordBM25(unittest.TestCase):
+    """planning-board #406: BM25 default, whole words, stop words, metadata inert."""
+
+    def _bundle(self, meta: str) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "tables").mkdir()
+        rows = {
+            "orders": ("Orders", "Gold orders table with daily revenue per region."),
+            "catalog": ("Catalog", "Product catalog and dialog copy."),
+            "returns": ("Returns", "Revenue reversals: revenue, revenue, refunds."),
+        }
+        for slug, (title, body) in rows.items():
+            (tmp / f"tables/{slug}.md").write_text(
+                f"---\ntype: Table\ntitle: {title}\n{meta}---\n# {title}\n{body}\n", encoding="utf-8"
+            )
+        return tmp
+
+    def test_default_is_bm25_and_or_semantics(self):
+        b = self._bundle("")
+        hits, engine = search(b, "what is the daily revenue", limit=5)
+        self.assertEqual(engine, "scan")
+        self.assertEqual(hits[0]["path"], "/tables/orders.md")
+        self.assertIn("/tables/returns.md", [h["path"] for h in hits])
+
+    def test_substrings_and_stop_words_match_nothing(self):
+        b = self._bundle("verified: false\n")
+        for rank in ("bm25", "terms"):
+            for q in ("log", "if the", "verified"):
+                self.assertEqual(search(b, q, limit=5, rank=rank, use_index=False, use_rg=False)[0], [], (rank, q))
+
+    def test_trust_frontmatter_is_inert(self):
+        old = self._bundle("status: draft\nverified: false\ngenerated: true\n")
+        new = self._bundle("status: stable\ngenerated:\n  by: dekc/capture\n  at: 2026-12-08T00:00:00Z\n")
+        for q in ("what if revenue is draft", "daily revenue"):
+            a, _ = search(old, q, limit=5)
+            b, _ = search(new, q, limit=5)
+            self.assertEqual([(h["path"], h["score"]) for h in a], [(h["path"], h["score"]) for h in b], q)
+
+
+    def test_bad_or_missing_bundle_is_an_error(self):
+        """#406: search never falls back to another folder (such as
+        sample-knowledge) and never answers from a missing bundle."""
+        import subprocess
+        script = Path(__file__).resolve().parents[1] / "scripts" / "dekc_search.py"
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, True)
+        (empty / "sample-knowledge").mkdir()
+        (empty / "sample-knowledge" / "index.md").write_text("---\ntitle: S\n---\n")
+        for args in (["--repo", str(empty)], ["--bundle", str(empty / "nowhere")]):
+            proc = subprocess.run([sys.executable, str(script), "anything", *args],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1, (args, proc.stdout, proc.stderr))
+            self.assertIn("bundle not found", proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()
