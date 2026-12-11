@@ -274,6 +274,7 @@ def walk_lake(
         outputs.setdefault((lay, parent.name.lower()), _page(parent.name, lay))
     real: set[str] = set(outputs.values())  # pages from SQL or storage, never a stub
     written: set[str] = set(real)
+    reads_of: dict[str, list[str]] = {}  # table page -> the pages its SQL reads
 
     result.discovered["sql_files"] = len(sql_files)
     result.discovered["dax_files"] = len(dax_files)
@@ -332,6 +333,7 @@ def walk_lake(
                 desc = f"Inferred table from {sql_path.relative_to(lake_root)}"
                 if not has_from:
                     desc += " (DDL-only, no FROM — no invented lineage)"
+                reads_of[own] = [r for r in refs if r != own]  # INSERT ... SELECT FROM itself is no lineage
                 for rel, action in capture_table(
                     bundle,
                     name=name,
@@ -340,6 +342,7 @@ def walk_lake(
                     source=src_name if has_from else None,
                     sql=sql,
                     evidence=has_from,
+                    derived_from=reads_of[own],
                 ):
                     result.record(rel, action)
 
@@ -392,6 +395,7 @@ def walk_lake(
             layer=tlayer,
             description=f"Parquet dataset at {key}",
             source=src_name,
+            derived_from=reads_of.get(_page(tname, tlayer)),  # keep the SQL reads (#392 council)
         ):
             result.record(rel, action)
 
@@ -423,6 +427,7 @@ def walk_lake(
             layer=tlayer,
             description=f"Delta table at {key}",
             source=src_name,
+            derived_from=reads_of.get(_page(tname, tlayer)),  # keep the SQL reads (#392 council)
         ):
             result.record(rel, action)
 
