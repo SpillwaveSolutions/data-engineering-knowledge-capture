@@ -434,6 +434,15 @@ class TestSchemaQualifiedWalk(unittest.TestCase):
         reads = sorted(l["target"] for l in fm.get("links") or [] if l["target"].startswith("/tables/"))
         self.assertEqual(reads, ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
 
+        def derived(stem):
+            fm, _ = parse_frontmatter((bundle / "tables" / f"{stem}.md").read_text())
+            return sorted(l["target"] for l in fm.get("links") or [] if l.get("rel") == "derived_from")
+
+        self.assertEqual(derived("gold-miles"), ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
+        self.assertEqual(derived("silver-trips"), ["/tables/bronze-pings-raw.md"])
+        for stem in tables:
+            for target in derived(stem):
+                self.assertTrue((bundle / target.lstrip("/")).is_file(), target)
 
     def _walk(self, files, lake=None):
         from dekc_walk import walk_lake
@@ -526,6 +535,27 @@ class TestSchemaQualifiedWalk(unittest.TestCase):
         self.assertEqual(resolve_sql_ref("trips", outputs, "bronze"), ("trips", None))
         self.assertEqual(resolve_sql_ref("crm.trips", outputs, "gold"), ("crm.trips", None))
         self.assertEqual(resolve_sql_ref("SILVER.TRIPS", outputs), ("/tables/silver-trips.md", None))
+
+    def test_parquet_recapture_keeps_sql_reads(self):
+        lake = Path(tempfile.mkdtemp())
+        (lake / "silver/curated/trips").mkdir(parents=True)
+        (lake / "silver/curated/trips/part-0.parquet").write_bytes(b"PAR1")
+        from dekc_walk import walk_lake
+        (lake / "silver/curated/trips.sql").write_text("CREATE TABLE silver.trips AS SELECT * FROM bronze.pings_raw;")
+        bundle = _bundle() / "knowledge"
+        walk_lake(lake, bundle)
+        self.assertEqual(self._edges(bundle, "tables/silver-trips.md"), ["/tables/bronze-pings-raw.md"])
+
+    def test_delta_recapture_keeps_sql_reads_and_self_reads_are_dropped(self):
+        lake = Path(tempfile.mkdtemp())
+        (lake / "silver/curated/trips/_delta_log").mkdir(parents=True)
+        _, bundle = self._walk({
+            "silver/curated/trips.sql": "INSERT INTO silver.trips SELECT * FROM silver.trips JOIN bronze.pings_raw p ON 1=1;",
+        }, lake)
+        fm, _ = parse_frontmatter((bundle / "tables/silver-trips.md").read_text())
+        self.assertIn("Delta table", fm["description"])
+        derived = sorted(l["target"] for l in fm.get("links") or [] if l.get("rel") == "derived_from")
+        self.assertEqual(derived, ["/tables/bronze-pings-raw.md"])
 
 
 if __name__ == "__main__":
