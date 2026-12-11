@@ -365,5 +365,54 @@ class TestStemmingAndWholeWords(unittest.TestCase):
             self.assertTrue(p is None or b.startswith(p), (a, p, b))
 
 
+class TestTablesFirst(unittest.TestCase):
+    """Lever dD (#392 loop 2): a table page ranks above its query and SQL siblings."""
+
+    def _page(self, root, rel, ctype, title, body):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"---\ntype: {ctype}\ntitle: {title}\ndescription: d\ntimestamp: 2026-01-01\n---\n\n{body}\n")
+
+    def _bundle(self, table_body="orders", extra_table=None):
+        root = Path(tempfile.mkdtemp())
+        (root / "index.md").write_text("---\ntype: Bundle\ntitle: T\n---\n\n# T\n")
+        self._page(root, "queries/orders.md", "Query", "orders", "q")
+        for i in range(1, 5):
+            self._page(root, f"queries/d{i}.md", "Query", f"orders d{i}", "q")
+        self._page(root, "tables/gold-orders.md", "Table", "gold table", table_body)
+        if extra_table:
+            self._page(root, extra_table, "Table", "other table", "orders")
+        return root
+
+    def _paths(self, root, limit=5):
+        hits, _ = search(root, "orders", limit=limit, use_index=False, use_rg=False)
+        return [h["path"] for h in hits]
+
+    def test_rank_six_table_moves_above_its_query(self):
+        root = self._bundle()
+        hits, _ = search(root, "orders", limit=20, use_index=False, use_rg=False)
+        scores = {h["path"]: h["score"] for h in hits}
+        # By score alone the table ranks 6th: below the query and all four decoys.
+        self.assertEqual(sum(v > scores["/tables/gold-orders.md"] for v in scores.values()), 5)
+        self.assertEqual(self._paths(root), ["/tables/gold-orders.md", "/queries/orders.md",
+                                             "/queries/d1.md", "/queries/d2.md", "/queries/d3.md"])
+
+    def test_filtered_table_stays_out(self):
+        root = self._bundle(table_body="no match here")
+        self.assertNotIn("/tables/gold-orders.md", self._paths(root, 20))
+        self.assertEqual(self._paths(root)[0], "/queries/orders.md")
+
+    def test_same_base_name_in_two_layers_changes_nothing(self):
+        root = self._bundle(extra_table="tables/silver-orders.md")
+        self.assertEqual(self._paths(root)[0], "/queries/orders.md")
+
+    def test_writes_to_wins_over_the_stem(self):
+        root = self._bundle(extra_table="tables/silver-orders.md")
+        q = root / "queries/orders.md"
+        q.write_text(q.read_text().replace("timestamp: 2026-01-01\n",
+                     "timestamp: 2026-01-01\nlinks:\n- target: /tables/gold-orders.md\n  rel: writes_to\n"))
+        self.assertEqual(self._paths(root)[:2], ["/tables/gold-orders.md", "/queries/orders.md"])
+
+
 if __name__ == "__main__":
     unittest.main()
