@@ -413,6 +413,31 @@ class TestTablesFirst(unittest.TestCase):
                      "timestamp: 2026-01-01\nlinks:\n- target: /tables/gold-orders.md\n  rel: writes_to\n"))
         self.assertEqual(self._paths(root)[:2], ["/tables/gold-orders.md", "/queries/orders.md"])
 
+    def _links(self, root, links):
+        q = root / "queries/orders.md"
+        q.write_text(q.read_text().replace("timestamp: 2026-01-01\n", f"timestamp: 2026-01-01\nlinks:\n{links}"))
+
+    def test_table_moves_above_its_sql_page(self):
+        root = self._bundle()
+        self._page(root, "sql/orders.md", "SourceFile", "orders sql", "orders q")
+        got = self._paths(root, 20)
+        self.assertLess(got.index("/tables/gold-orders.md"), got.index("/sql/orders.md"))
+        self.assertLess(got.index("/tables/gold-orders.md"), got.index("/queries/orders.md"))
+
+    def test_filtered_writes_to_target_changes_nothing(self):
+        root = self._bundle()
+        self._page(root, "tables/gold-x.md", "Table", "x", "no match here")
+        self.assertEqual(self._paths(root)[0], "/tables/gold-orders.md")  # stem match moves it
+        self._links(root, "- target: /tables/gold-x.md\n  rel: writes_to\n")
+        got = self._paths(root, 20)
+        self.assertNotIn("/tables/gold-x.md", got)
+        self.assertEqual(got[0], "/queries/orders.md")  # no fallback to the stem
+
+    def test_plain_string_link_does_not_crash(self):
+        root = self._bundle()
+        self._links(root, "- /tables/gold-orders.md\n")
+        self.assertEqual(self._paths(root)[0], "/tables/gold-orders.md")
+
 
 if __name__ == "__main__":
     unittest.main()

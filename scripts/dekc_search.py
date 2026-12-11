@@ -23,6 +23,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
+    iter_typed_edges,
     LAYER_ORDER,
     find_rg,
     is_concept_path,
@@ -213,9 +214,9 @@ def _same_file_table(bundle: Path, stem: str, tables: list[str]) -> str | None:
     query = bundle / "queries" / f"{stem}.md"
     if query.is_file():
         fm, _ = parse_frontmatter(query.read_text(encoding="utf-8"))
-        for link in fm.get("links") or []:
-            if link.get("rel") == "writes_to" and str(link.get("target", "")).startswith("/tables/"):
-                return link["target"]
+        for target, rel in iter_typed_edges(fm):
+            if rel == "writes_to" and target.startswith("/tables/"):
+                return target
     prefix = re.compile(rf"^({'|'.join(LAYER_ORDER)})-")
     match = [t for t in tables if prefix.sub("", Path(t).stem) == stem]
     return match[0] if len(match) == 1 else None
