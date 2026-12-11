@@ -408,5 +408,125 @@ class TestViewsAndFabricWalk(unittest.TestCase):
         self.assertGreater(report_all["scope"]["concept_count"], report["scope"]["concept_count"])
 
 
+class TestSchemaQualifiedWalk(unittest.TestCase):
+    """#392: schema-qualified refs resolve to the pages the walk writes."""
+
+    def test_medallion_lake_has_no_phantom_tables_and_real_lineage(self):
+        from dekc_walk import walk_lake
+
+        lake = Path(tempfile.mkdtemp())
+        files = {
+            "bronze/landing/pings_raw.sql": "CREATE TABLE bronze.pings_raw (id INT);",
+            "silver/curated/trips.sql": "-- sessionized from pings\n"
+                                        "CREATE OR REPLACE TABLE silver.trips AS SELECT * FROM bronze.pings_raw;",
+            "gold/marts/miles.sql": "CREATE TABLE gold.miles AS SELECT * FROM silver.trips t JOIN fuel f ON 1=1;",
+        }
+        for rel, sql in files.items():
+            (lake / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lake / rel).write_text(sql)
+        bundle = _bundle() / "knowledge"
+        self.assertEqual(walk_lake(lake, bundle).errors, [])
+        tables = sorted(p.stem for p in (bundle / "tables").glob("*-*.md"))
+        # gold/ is read before silver/, and "fuel" is the only unwritten read.
+        self.assertEqual(tables, ["bronze-fuel", "bronze-pings-raw", "gold-miles", "silver-trips"])
+
+        fm, _ = parse_frontmatter((bundle / "queries" / "miles.md").read_text())
+        reads = sorted(l["target"] for l in fm.get("links") or [] if l["target"].startswith("/tables/"))
+        self.assertEqual(reads, ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
+
+
+    def _walk(self, files, lake=None):
+        from dekc_walk import walk_lake
+
+        lake = lake or Path(tempfile.mkdtemp())
+        for rel, sql in files.items():
+            (lake / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lake / rel).write_text(sql)
+        bundle = _bundle() / "knowledge"
+        self.assertEqual(walk_lake(lake, bundle).errors, [])
+        return lake, bundle
+
+    def _edges(self, bundle, rel):
+        fm, _ = parse_frontmatter((bundle / rel).read_text())
+        return sorted(l["target"] for l in fm.get("links") or [] if l["target"].startswith(("/tables/", "/views/")))
+
+    def test_ctes_functions_using_views_and_case(self):
+        lake, bundle = self._walk({
+            "silver/curated/trips.sql": "CREATE TABLE silver.trips AS SELECT 1;",
+            "silver/curated/fuel.sql": "CREATE TABLE silver.fuel AS SELECT 1;",
+            "gold/views/v_daily.sql": "CREATE VIEW gold.v_daily AS SELECT * FROM silver.trips;",
+            "gold/marts/v_week.sql": "CREATE OR REPLACE VIEW gold.v_week AS SELECT * FROM silver.trips;",
+            "gold/marts/spark.sql": "CREATE TABLE gold.spark USING DELTA AS SELECT 'from ghost', 'a--b' FROM gold.v_week;",
+            "gold/marts/miles.sql": (
+                "WITH recent AS (SELECT * FROM SILVER.Trips), r2 AS (SELECT 1)\n"
+                "MERGE INTO gold.miles m USING bronze.fuel f ON m.id = f.id\n"
+                "SELECT EXTRACT(YEAR FROM CAST(ts AS date)) FROM recent JOIN r2 USING (id) JOIN gold.v_daily d ON 1=1;"
+            ),
+        })
+        self.assertEqual(self._edges(bundle, "queries/miles.md"),
+                         ["/tables/bronze-fuel.md", "/tables/silver-trips.md", "/views/gold-v-daily.md"])
+        tables = sorted(p.stem for p in (bundle / "tables").glob("*-*.md"))
+        # bronze.fuel is a stub of its own; silver-fuel already exists and does not suppress it.
+        self.assertEqual(tables, ["bronze-fuel", "gold-miles", "gold-spark", "silver-fuel", "silver-trips"])
+        self.assertEqual(self._edges(bundle, "queries/spark.md"), ["/views/gold-v-week.md"])
+
+    def test_unknown_schema_keeps_its_identity(self):
+        _, bundle = self._walk({
+            "silver/curated/trips.sql": "CREATE TABLE silver.trips AS SELECT 1;",
+            "gold/marts/x.sql": "CREATE TABLE gold.x AS SELECT * FROM analytics.trips;",
+        })
+        self.assertEqual(self._edges(bundle, "queries/x.md"), ["/tables/bronze-analytics-trips.md"])
+        self.assertTrue((bundle / "tables" / "bronze-analytics-trips.md").is_file())
+
+    def test_rewalk_changes_nothing_and_every_edge_has_a_page(self):
+        from dekc_walk import walk_lake
+
+        lake, bundle = self._walk({
+            "bronze/landing/pings_raw.sql": "CREATE TABLE bronze.pings_raw (id INT);",
+            "silver/curated/trips.sql": "CREATE TABLE silver.trips AS SELECT * FROM bronze.pings_raw;",
+            "gold/marts/miles.sql": "CREATE TABLE gold.miles AS SELECT * FROM silver.trips JOIN fuel ON 1=1;",
+        })
+        before = {p: p.read_text() for p in bundle.rglob("*.md") if "/tables/" in str(p)}
+        again = walk_lake(lake, bundle)
+        self.assertEqual(again.created, [])
+        self.assertEqual({p: p.read_text() for p in bundle.rglob("*.md") if "/tables/" in str(p)}, before)
+        for page in bundle.rglob("*.md"):
+            fm, _ = parse_frontmatter(page.read_text())
+            for link in fm.get("links") or []:
+                if str(link.get("target", "")).startswith(("/tables/", "/views/")):
+                    self.assertTrue((bundle / link["target"].lstrip("/")).is_file(), (page, link))
+
+    def test_round2_apostrophes_ambiguity_storage_and_promotions(self):
+        lake = Path(tempfile.mkdtemp())
+        (lake / "bronze/landing/fuel_raw").mkdir(parents=True)
+        (lake / "bronze/landing/fuel_raw/part-0.parquet").write_bytes(b"PAR1")
+        _, bundle = self._walk({
+            "silver/curated/trips.sql": "-- don't dedupe here\nCREATE TABLE silver.trips AS SELECT 'a' FROM bronze.pings;",
+            "gold/marts/trips.sql": "CREATE TABLE gold.trips AS SELECT * FROM trips;",
+            "gold/marts/gas.sql": (
+                "WITH w (a, b) AS (SELECT 1)\nCREATE TABLE gold.gas AS SELECT EXTRACT(YEAR FROM DATE_TRUNC('day', CAST(ts AS date))) "
+                "FROM fuel_raw JOIN w ON w.a IS NOT DISTINCT FROM fuel_raw.a;"
+            ),
+        }, lake)
+        self.assertEqual(self._edges(bundle, "queries/trips.md"), ["/tables/bronze-pings.md"])  # silver/curated/trips.sql
+        self.assertEqual(self._edges(bundle, "queries/gas.md"), ["/tables/bronze-fuel-raw.md"])
+        tables = sorted(p.stem for p in (bundle / "tables").glob("*-*.md"))
+        self.assertEqual(tables, ["bronze-fuel-raw", "bronze-pings", "gold-gas", "gold-trips", "silver-trips"])
+        fm, _ = parse_frontmatter((bundle / "tables/bronze-fuel-raw.md").read_text())
+        self.assertIn("Parquet dataset", fm["description"])  # a storage page, not a stub
+        promos = sorted(p.stem for p in bundle.rglob("promote-*.md"))
+        self.assertEqual(promos, ["promote-trips-silver-to-gold"])  # never from the bronze-pings stub
+
+    def test_ambiguous_bare_name_prefers_reader_layer(self):
+        from dekc_walk import resolve_sql_ref
+
+        outputs = {("silver", "trips"): "/tables/silver-trips.md", ("gold", "trips"): "/tables/gold-trips.md"}
+        self.assertEqual(resolve_sql_ref("trips", outputs, "gold"), ("/tables/gold-trips.md", None))
+        self.assertEqual(resolve_sql_ref("trips", outputs, "silver"), ("/tables/silver-trips.md", None))
+        self.assertEqual(resolve_sql_ref("trips", outputs, "bronze"), ("trips", None))
+        self.assertEqual(resolve_sql_ref("crm.trips", outputs, "gold"), ("crm.trips", None))
+        self.assertEqual(resolve_sql_ref("SILVER.TRIPS", outputs), ("/tables/silver-trips.md", None))
+
+
 if __name__ == "__main__":
     unittest.main()
