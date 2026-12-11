@@ -430,11 +430,23 @@ class TestSchemaQualifiedWalk(unittest.TestCase):
         # gold/ is read before silver/, and "fuel" is the only unwritten read.
         self.assertEqual(tables, ["bronze-fuel", "bronze-pings-raw", "gold-miles", "silver-trips"])
 
+<<<<<<< HEAD
         fm, _ = parse_frontmatter((bundle / "queries" / "miles.md").read_text())
         reads = sorted(l["target"] for l in fm.get("links") or [] if l["target"].startswith("/tables/"))
         self.assertEqual(reads, ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
         for target in reads:
             self.assertTrue((bundle / target.lstrip("/")).is_file(), target)
+=======
+        def derived(stem):
+            fm, _ = parse_frontmatter((bundle / "tables" / f"{stem}.md").read_text())
+            return sorted(l["target"] for l in fm.get("links") or [] if l.get("rel") == "derived_from")
+
+        self.assertEqual(derived("gold-miles"), ["/tables/bronze-fuel.md", "/tables/silver-trips.md"])
+        self.assertEqual(derived("silver-trips"), ["/tables/bronze-pings-raw.md"])
+        for stem in tables:
+            for target in derived(stem):
+                self.assertTrue((bundle / target.lstrip("/")).is_file(), target)
+>>>>>>> eaf01d7 (Record table lineage from each table's own SQL (#392 lever B))
 
 
 if __name__ == "__main__":

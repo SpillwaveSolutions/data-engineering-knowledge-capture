@@ -183,6 +183,7 @@ def capture_table(
     verified: bool | None = None,
     truth_state: str = "",
     slug: str = "",
+    derived_from: list[str] | None = None,
     **identity: Any,
 ) -> list[tuple[str, str]]:
     if looks_like_view(name, sql, kind):
@@ -200,6 +201,7 @@ def capture_table(
             truth_state=truth_state,
             slug=slug,
             evidence=evidence,
+            reads_from=derived_from,
             **identity,
         )
     results: list[tuple[str, str]] = []
@@ -226,6 +228,8 @@ def capture_table(
         else:
             # Hint only — sourced_from is a lineage edge lineage-skeptic will attack (#31).
             links.append({"target": src_ref, "rel": "related_to"})
+    for src in derived_from or []:  # the tables this table's own SQL reads (#392)
+        links.append({"target": resolve_concept_ref(bundle, src, "tables"), "rel": "derived_from"})
 
     col_docs = columns or []
     for col in col_docs:
