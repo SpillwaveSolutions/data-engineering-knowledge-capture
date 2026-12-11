@@ -45,13 +45,21 @@ def stem(t: str) -> str:
     return t
 
 
+# A ticket-style reference (IF-123, PR-123, JIRA-42) is one token, matched whole,
+# and is never split: its letter part can be a stop word ("if"), and its number
+# alone would match PR-123 or "if 123 rows" (planning-board #406 IF probe).
+REF_RE = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z][A-Za-z0-9]{0,15}-\d+(?![A-Za-z0-9_-])")
+
+
 def tokenize(text: str) -> list[str]:
     """Whole-word tokens: stemmed words (stop words dropped) plus identifiers
-    (snake_case, dotted, hyphenated) kept whole."""
-    low = text.lower()
+    (snake_case, dotted, hyphenated) kept whole. References (IF-123) are kept
+    whole and not split."""
+    refs = [m.group(0).lower() for m in REF_RE.finditer(text)]
+    low = REF_RE.sub(" ", text).lower()
     out = [stem(t) for t in re.findall(r"[a-z0-9]+", low) if t not in STOP and len(t) > 1]
     out += re.findall(r"[a-z0-9]+(?:[._-][a-z0-9]+)+", low)
-    return out
+    return out + refs
 
 
 def as_text(v: Any) -> str:
