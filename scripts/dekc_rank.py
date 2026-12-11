@@ -5,7 +5,8 @@ Planning-board #406 found the same defects in every second-brain retriever:
 AND-matched raw substrings ("log" matched "catalog"), no stop words, and
 frontmatter metadata that could reorder results. This ranker fixes them:
 
-- Whole word tokens with light suffix stemming. Identifiers keep their whole
+- Whole word tokens with Porter2 stemming (``okf_stem.py``, same stemmer
+  on index and query). Identifiers keep their whole
   form too (``fct_orders``, ``gold.orders``, ``dbt-core``) and are split into
   words, so ``fct_orders`` matches "fct orders".
 - English stop words are dropped.
@@ -21,8 +22,13 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from collections import Counter
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import okf_stem  # noqa: E402
 
 # English stop words (the common NLTK list plus question words).
 STOP = frozenset(
@@ -39,10 +45,9 @@ with won would wouldn you your yours yourself yourselves""".split()
 
 
 def stem(t: str) -> str:
-    for suf in ("ing", "ies", "ed", "es", "s"):
-        if len(t) > len(suf) + 3 and t.endswith(suf):
-            return t[: -len(suf)] + ("y" if suf == "ies" else "")
-    return t
+    """Porter2 stem (``okf_stem``). Index and query both call this, so
+    "table"/"tables" and "pipeline"/"pipelines" land on one token."""
+    return okf_stem.stem(t)
 
 
 # A ticket-style reference (IF-123, PR-123, JIRA-42) is one token, matched whole,
