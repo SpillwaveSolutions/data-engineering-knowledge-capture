@@ -276,6 +276,7 @@ def walk_lake(
                     source=src_name if has_from else None,
                     sql=sql,
                     evidence=has_from,
+                    derived_from=refs,
                 ):
                     result.record(rel, action)
                     table_names_from_paths.add(name)
