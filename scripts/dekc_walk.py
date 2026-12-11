@@ -41,6 +41,7 @@ from dekc_common import (  # noqa: E402
     ensure_bundle,
     looks_like_view,
     path_for_type,
+    slug_for_capture,
     refresh_catalog_index,
     resolve_knowledge_root,
     slugify,
@@ -99,19 +100,118 @@ def infer_layer(path: Path, root: Path) -> str:
     parts = [p.lower() for p in path.relative_to(root).parts]
     for layer in LAYER_HINTS:
         if layer in parts:
-            if layer == "staging":
-                return "bronze"
-            if layer == "curated":
-                return "silver"
-            if layer == "marts":
-                return "gold"
-            return layer
+            return _LAYER_ALIAS.get(layer, layer)
     return "silver"
+
+
+_LAYER_ALIAS = {"staging": "bronze", "curated": "silver", "marts": "gold"}
+_TABLE_LAYERS = ("bronze", "silver", "gold", "raw")
+_WRITES = ("create table", "insert into", "merge into", "create or replace table")
+_NOT_TABLES = {"select", "where", "lateral", "unnest", "values"}
+# #392 council: a CTE name and FROM inside EXTRACT(...) are not table reads.
+_CTE_RE = re.compile(
+    r"(?:\bwith\s+(?:recursive\s+)?|,\s*)[`\"\[]?(\w+)[`\"\]]?\s*(?:\((?:[^()]|\([^()]*\))*\)\s*)?as\s*\(", re.I)
+_FUNC_RE = re.compile(r"\b(?:extract|substring|trim|overlay|position)\s*\(", re.I)
+_DISTINCT_FROM_RE = re.compile(r"\bis\s+(?:not\s+)?distinct\s+from\b", re.I)
+# Only MERGE ... USING reads a table; USING DELTA (a storage format) and JOIN ... USING (col) do not.
+_USING_RE = re.compile(
+    r"\bmerge\s+into\s+\S+(?:\s+(?:as\s+)?\w+)?\s+using\s+"
+    r"([`\"\[]?[\w.-]+[`\"\]]?(?:\.[`\"\[]?[\w.-]+[`\"\]]?){0,2})", re.I)
+# One left-to-right pass: a quote inside a comment, or -- inside a string, stays where it is.
+_STRING_OR_COMMENT_RE = re.compile(r"'(?:\\.|[^'\\]|'')*'|--[^\n]*|/\*.*?\*/", re.S)
+
+
+def strip_sql_comments(sql: str) -> str:
+    """#392: a comment such as ``-- sessionized from pings`` is not a table read."""
+    return _STRING_OR_COMMENT_RE.sub(lambda m: "''" if m.group(0).startswith("'") else " ", sql)
+
+
+def _strip_calls(code: str) -> str:
+    """Drop EXTRACT(... FROM ...) and similar calls, nested parentheses included."""
+    out, i = [], 0
+    for m in _FUNC_RE.finditer(code):
+        if m.start() < i:
+            continue
+        depth, j = 1, m.end()
+        while j < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[j], 0)
+            j += 1
+        out.append(code[i:m.start()] + " ")
+        i = j
+    return "".join(out) + code[i:]
+
+
+def extract_sql_refs(sql: str) -> list[str]:
+    """Tables a SQL file reads, keeping a ``schema.`` qualifier when present."""
+    found: list[str] = []
+    code = _DISTINCT_FROM_RE.sub(" = ", _strip_calls(strip_sql_comments(sql)))
+    ctes = {c.lower() for c in _CTE_RE.findall(code)}
+    matches = sorted([*SQL_FROM_RE.finditer(code), *_USING_RE.finditer(code)], key=lambda m: m.start())
+    for m in matches:  # ponytail: regex scan, a SQL parser if dialects outgrow it
+        cleaned = ".".join(part.strip('`"[]') for part in m.group(1).split("."))
+        if cleaned.lower() in _NOT_TABLES or cleaned.lower() in ctes:
+            continue
+        if cleaned and cleaned not in found:
+            found.append(cleaned)
+    return found
+
+
+def _table_layer(layer: str) -> str:
+    return layer if layer in _TABLE_LAYERS else "silver"
+
+
+_ORDER = ("raw", "bronze", "silver", "gold")
+
+
+def resolve_sql_ref(
+    ref: str, outputs: dict[tuple[str, str], str], reader_layer: str = "", own: str = ""
+) -> tuple[str, str | None]:
+    """(name for the edge, layer hint) for one SQL reference (#392).
+
+    ``outputs`` maps (layer, table name) to the table page the walk writes for
+    each SQL file. A ``silver.vehicle_trips`` reference resolves to the silver
+    table page even when the walk reads the gold folder first. An unqualified
+    name resolves when exactly one layer has it. Anything else stays a bare
+    name, and its stub keeps the qualifier's layer. When more than one layer has
+    a bare name, the reader's own layer wins, then the nearest layer below it.
+    A bare name never resolves to ``own``, the page the reader writes: a CTAS
+    that reads ``trips`` into ``gold.trips`` reads the silver one.
+    """
+    parts = ref.split(".")
+    name = parts[-1]
+    qualifier = parts[-2].lower() if len(parts) > 1 else ""
+    layer = _LAYER_ALIAS.get(qualifier, qualifier)
+    if layer in _TABLE_LAYERS:
+        hit = outputs.get((layer, name.lower()))
+        return (hit, None) if hit else (name, layer)
+    if qualifier:
+        return f"{parts[-2]}.{name}", None  # an unknown schema keeps its identity
+    by_layer = {lay: path for (lay, nm), path in outputs.items() if nm == name.lower()}
+    if len(by_layer) > 1:
+        by_layer = {lay: path for lay, path in by_layer.items() if path != own}
+    if len(by_layer) == 1:
+        return next(iter(by_layer.values())), None
+    if reader_layer in _ORDER:
+        for lay in reversed(_ORDER[: _ORDER.index(reader_layer) + 1]):
+            if lay in by_layer:
+                return by_layer[lay], None
+    return name, None
+
+
+def _is_view_file(sql_path: Path, sql: str) -> bool:
+    return looks_like_view("", sql) or "create view" in sql.lower() or "/views/" in str(sql_path).lower()
+
+
+def _page(name: str, layer: str, sql: str = "", view: bool = False) -> str:
+    """The page capture_table or capture_view writes for this name and layer."""
+    kind = "View" if view or looks_like_view(name, sql) else "Table"
+    # ponytail: unique_rel_path may add -2 on a title clash; edges then miss that page
+    return "/" + path_for_type(kind, slug_for_capture(name, prefix=layer))
 
 
 def extract_sql_tables(sql: str) -> list[str]:
     found: list[str] = []
-    for m in SQL_FROM_RE.finditer(sql):
+    for m in SQL_FROM_RE.finditer(strip_sql_comments(sql)):
         raw = m.group(1)
         cleaned = raw.strip('`"[]')
         # skip CTE-ish single tokens that look like keywords
@@ -148,11 +248,33 @@ def walk_lake(
         ):
             result.record(rel, action)
 
-    sql_files = list(lake_root.rglob("*.sql"))[:max_files]
+    sql_files = sorted(lake_root.rglob("*.sql"))[:max_files]  # one order on every platform
     dax_files = list(lake_root.rglob("*.dax"))[: max_files // 4]
     # parquet "tables" as directory markers
     parquet_dirs = [p for p in lake_root.rglob("*.parquet") if p.is_file()][:max_files]
-    table_names_from_paths: set[str] = set()
+    # First pass: every table and view the walk will write, so references
+    # resolve in any folder order (#392: gold/ sorts before silver/).
+    outputs: dict[tuple[str, str], str] = {}
+    for sql_path in sql_files:
+        text = sql_path.read_text(encoding="utf-8", errors="replace")
+        raw_layer = infer_layer(sql_path, lake_root)
+        if _is_view_file(sql_path, text):
+            lay = raw_layer if raw_layer in LAYER_HINTS else "gold"
+            outputs[(lay, sql_path.stem.lower())] = _page(sql_path.stem, lay, view=True)
+        elif any(x in text.lower() for x in _WRITES):
+            lay = _table_layer(raw_layer)
+            outputs[(lay, sql_path.stem.lower())] = _page(sql_path.stem, lay, text)
+    # Parquet and Delta folders are tables too, so SQL that reads them resolves (#392 council).
+    storage = [p.parent for p in parquet_dirs] + [d.parent for d in lake_root.rglob("_delta_log") if d.is_dir()]
+    for parent in storage:
+        if parent.name.startswith("_"):
+            continue
+        lay = infer_layer(parent, lake_root)
+        lay = lay if lay in _TABLE_LAYERS else "bronze"  # the same rule as the storage passes below
+        outputs.setdefault((lay, parent.name.lower()), _page(parent.name, lay))
+    real: set[str] = set(outputs.values())  # pages from SQL or storage, never a stub
+    written: set[str] = set(real)
+    reads_of: dict[str, list[str]] = {}  # table page -> the pages its SQL reads
 
     result.discovered["sql_files"] = len(sql_files)
     result.discovered["dax_files"] = len(dax_files)
@@ -162,9 +284,23 @@ def walk_lake(
     for sql_path in sql_files:
         layer = infer_layer(sql_path, lake_root)
         sql = sql_path.read_text(encoding="utf-8", errors="replace")
-        refs = extract_sql_tables(sql)
         name = sql_path.stem
-        is_view = "create view" in sql.lower() or "/views/" in str(sql_path).lower()
+        default_stub = "bronze" if layer in ("silver", "gold") else layer
+        # Every edge names the exact page: a table this walk writes, or the stub
+        # page below (#392: bare names pointed at pages that did not exist).
+        refs: list[str] = []
+        stubs: dict[str, tuple[str, str]] = {}  # page -> (name, layer), keyed by page (#392 council)
+        reader = _table_layer(layer)
+        own = outputs.get((reader, name.lower()), "")
+        for ref, hint in (resolve_sql_ref(r, outputs, reader, own) for r in extract_sql_refs(sql)):
+            if not ref.startswith("/"):
+                stub_lay = hint or default_stub
+                page = _page(ref, stub_lay)
+                stubs[page] = (ref, stub_lay)
+                ref = page
+            if ref not in refs:
+                refs.append(ref)
+        is_view = _is_view_file(sql_path, sql)
 
         if dry_run:
             result.skipped.append(str(sql_path))
@@ -192,36 +328,36 @@ def walk_lake(
             ):
                 result.record(rel, action)
             # If path implies a table write target
-            if any(x in sql.lower() for x in ("create table", "insert into", "merge into", "create or replace table")):
-                has_from = bool(extract_sql_tables(sql))
+            if any(x in sql.lower() for x in _WRITES):
+                has_from = bool(refs)
                 desc = f"Inferred table from {sql_path.relative_to(lake_root)}"
                 if not has_from:
                     desc += " (DDL-only, no FROM — no invented lineage)"
+                reads_of[own] = [r for r in refs if r != own]  # INSERT ... SELECT FROM itself is no lineage
                 for rel, action in capture_table(
                     bundle,
                     name=name,
-                    layer=layer if layer in ("bronze", "silver", "gold", "raw") else "silver",
+                    layer=_table_layer(layer),
                     description=desc,
                     source=src_name if has_from else None,
                     sql=sql,
                     evidence=has_from,
+                    derived_from=reads_of[own],
                 ):
                     result.record(rel, action)
-                    table_names_from_paths.add(name)
 
-        for ref in refs:
-            if ref not in table_names_from_paths:
-                # lightweight stub tables for lineage anchors
-                if dry_run:
-                    continue
-                for rel, action in capture_table(
-                    bundle,
-                    name=ref,
-                    layer="bronze" if layer in ("silver", "gold") else layer,
-                    description=f"Referenced by {name}",
-                ):
-                    result.record(rel, action)
-                table_names_from_paths.add(ref)
+        for page, (ref, stub_lay) in stubs.items():
+            if page in written or (bundle / page.lstrip("/")).exists():
+                continue  # never overwrite a page that already exists (#392 council)
+            # lightweight stub tables for lineage anchors
+            for rel, action in capture_table(
+                bundle,
+                name=ref,
+                layer=stub_lay,
+                description=f"Referenced by {name}",
+            ):
+                result.record(rel, action)
+            written.add(page)
 
     for dax_path in dax_files:
         if dry_run:
@@ -252,12 +388,14 @@ def walk_lake(
         if dry_run:
             result.skipped.append(key)
             continue
+        tlayer = layer if layer in _TABLE_LAYERS else "bronze"
         for rel, action in capture_table(
             bundle,
             name=tname,
-            layer=layer if layer in ("bronze", "silver", "gold", "raw") else "bronze",
+            layer=tlayer,
             description=f"Parquet dataset at {key}",
             source=src_name,
+            derived_from=reads_of.get(_page(tname, tlayer)),  # keep the SQL reads (#392 council)
         ):
             result.record(rel, action)
 
@@ -282,12 +420,14 @@ def walk_lake(
             result.skipped.append(key)
             continue
         layer = infer_layer(parent, lake_root)
+        tlayer = layer if layer in _TABLE_LAYERS else "bronze"
         for rel, action in capture_table(
             bundle,
             name=tname,
-            layer=layer if layer in ("bronze", "silver", "gold", "raw") else "bronze",
+            layer=tlayer,
             description=f"Delta table at {key}",
             source=src_name,
+            derived_from=reads_of.get(_page(tname, tlayer)),  # keep the SQL reads (#392 council)
         ):
             result.record(rel, action)
 
@@ -303,7 +443,8 @@ def walk_lake(
                     by_base.setdefault(base, []).append(layer)
     if not dry_run:
         for base, layers in by_base.items():
-            ordered = [L for L in ("raw", "bronze", "silver", "gold") if L in layers]
+            # Never promote to or from a stub: a stub is only a name some SQL read (#392 council).
+            ordered = [L for L in _ORDER if L in layers and f"/tables/{L}-{base}.md" in real]
             for a, b in zip(ordered, ordered[1:]):
                 for rel, action in capture_transformation(
                     bundle,
