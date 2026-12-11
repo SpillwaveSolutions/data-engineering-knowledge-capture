@@ -36,13 +36,20 @@ cache next to this plugin, and passes the rest of the arguments to its
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import subprocess
 import sys
 from collections import Counter
+
 from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # the shared migration needs PyYAML; without it, doubt every multi-line value
+    yaml = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
@@ -96,21 +103,78 @@ def _frontmatter_doubt(text: str) -> str | None:
     m = FRONTMATTER_RE.match(text)
     if not m:
         return None
+    fm, _ = parse_frontmatter(text)
     keys: list[str] = []
     for line in m.group(1).splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or line[:1] in (" ", "\t", "-"):
+        if not line.strip():
+            continue
+        if line[:1] in (" ", "\t", "-"):
+            if not keys:
+                return f"frontmatter line before the first key: {line[:40]!r}"
+            if yaml is None:
+                # ponytail: without a reference parser, hold every multi-line value; install PyYAML to migrate them
+                return f"frontmatter value of {keys[-1]!r} spans lines (install PyYAML to check it)"
+            continue
+        if line.startswith("#"):
             continue
         found = _TOP_KEY.match(line)
+        raw = line[found.end():].strip() if found else ""
+        if yaml is None and raw[:1] in ("'", '"') and (len(raw) < 2 or raw[-1] != raw[0]):
+            return f"frontmatter value of {found.group(1)!r} opens a quote it does not close"
+        val = fm.get(found.group(1)) if found else None
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and str(val) != raw:
+            return f"frontmatter number {found.group(1)!r} would not keep its text {raw[:20]!r}"
         if not found:
             return f"frontmatter line the reader cannot place: {line[:40]!r}"
         keys.append(found.group(1))
     dupes = sorted({k for k in keys if keys.count(k) > 1})
     if dupes:
         return f"duplicate frontmatter key: {', '.join(dupes)}"
-    fm, _ = parse_frontmatter(text)
     if set(fm) != set(keys):
         return "frontmatter would not read back the same"
+    if yaml is not None:
+        # #391 review: the lenient reader can drop wrapped, nested or list text
+        # without an error. YAML is the reference: hold on any difference.
+        try:
+            same = _plain(yaml.load(m.group(1), Loader=_StrictLoader)) == _plain(fm)
+        except Exception as exc:  # bad YAML, an invalid date, a duplicate or recursive key: hold
+            return f"frontmatter YAML check failed: {type(exc).__name__}"
+        if not same:
+            return "the reader would drop or change frontmatter text"
     return None
+
+
+if yaml is not None:
+    class _StrictLoader(yaml.BaseLoader):
+        """Reads every scalar as its source text, and refuses a duplicate key at any depth and any alias."""
+
+        def construct_mapping(self, node, deep=False):
+            keys = [self.construct_object(k, deep=True) for k, _ in node.value]
+            if len(keys) != len(set(map(str, keys))):
+                raise ValueError("duplicate key")
+            return super().construct_mapping(node, deep)
+
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise ValueError("alias")
+            return super().compose_node(parent, index)
+
+
+def _plain(value):
+    """Compare YAML and the lenient reader as text: dates, numbers, and bools become strings."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat().replace("+00:00", "Z")
+    if isinstance(value, str):
+        return value[:-1] if value.endswith("\n") else value  # a | or > block keeps one final newline
+    return str(value)
 
 
 def _plan_index(bundle: Path, catalog: str) -> tuple[dict, Path, str] | None:
@@ -230,6 +294,10 @@ def validate(bundle: Path) -> tuple[int, int, str]:
     return int(m.group(1)), int(m.group(2)), summary
 
 
+_CORE_VERSION_HOLD = re.compile(
+    r"legacy writer spelling is ambiguous: ambiguous legacy spelling of okf_version at line \d+")
+
+
 def _open_work(bundle: Path, sbc: Path | None) -> str | None:
     """Why the migration is not finished, or None. A held record may still pass
     the validator (unknown keys are only info), so check the plans too."""
@@ -238,17 +306,33 @@ def _open_work(bundle: Path, sbc: Path | None) -> str | None:
         return f"the DEKC pass has {len(plan['holds'])} held and {len(plan['changes'])} pending pages"
     if sbc is None:
         return "second-brain-core is not installed, so its plan cannot be checked"
-    out = subprocess.run(
+    proc = subprocess.run(
         [sys.executable, str(sbc / "okf_migrate.py"), "plan", "--bundle", str(bundle)],
         capture_output=True, text=True, check=False,
-    ).stdout
+    )
     try:
-        shared = json.loads(out)
+        shared = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return "the shared plan printed no report"
+        shared = None
+    # Fail closed (#391 review): exit 0 is clean and exit 1 means holds; any other
+    # exit, or an error report, is open work, never "no holds".
+    if not isinstance(shared, dict):
+        return f"the shared plan failed (exit {proc.returncode}): {proc.stderr.strip()[-200:] or 'no report'}"
+    failed = [k for k in ("error", "rollback", "warning") if shared.get(k)]
+    if proc.returncode not in (0, 1) or failed:
+        why = f"{failed[0]}: {str(shared[failed[0]])[:200]}" if failed else "no error key"
+        return f"the shared plan failed (exit {proc.returncode}): {why}"
+    holds, changed, held = shared.get("holds"), shared.get("changed"), shared.get("held")
+    counts = (changed, held)
+    if not isinstance(holds, list) or not all(isinstance(h, dict) for h in holds) \
+            or not all(isinstance(c, int) and not isinstance(c, bool) for c in counts) or held != len(holds):
+        return "the shared plan failed: its report has no consistent holds list and counts"
+    if (proc.returncode == 1) != bool(holds):
+        return f"the shared plan failed: exit {proc.returncode} does not match {len(holds)} holds"
     # The root okf_version line is the one hold that declare itself resolves.
-    holds = [h for h in shared.get("holds") or []
-             if not (h.get("path") == "/index.md" and "okf_version" in str(h.get("reason")))]
+    # Core holds it even after declare, so declare refuses a commented line itself.
+    holds = [h for h in holds
+             if not (h.get("path") == "/index.md" and _CORE_VERSION_HOLD.fullmatch(str(h.get("reason"))))]
     if holds or shared.get("changed"):
         return f"the shared plan has {len(holds)} held and {shared.get('changed')} pending files"
     return None
@@ -276,6 +360,10 @@ def declare(bundle: Path, apply: bool, sbc: Path | None = None) -> dict:
     if len(found) > 1:
         report["declared"] = False
         report["reason"] = "root index.md has more than one okf_version line"
+        return report
+    if found and "#" in found[0].group(0):
+        report["declared"] = False
+        report["reason"] = "root okf_version line has a comment; edit it by hand"
         return report
     if found and found[0].group(0) == 'okf_version: "0.3"':
         report["declared"] = True

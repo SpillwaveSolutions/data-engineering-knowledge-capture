@@ -588,5 +588,95 @@ class CouncilRound3(unittest.TestCase):
         self.assertIn("pending", report["reason"])
 
 
+class SimonReview(unittest.TestCase):
+    """PR 60 review (#391): the declare gate fails closed, and wrapped legacy text is held."""
+
+    def _fake_sbc(self, code: int, out: str) -> Path:
+        root = Path(tempfile.mkdtemp())
+        (root / "okf_migrate.py").write_text(f"import sys\nprint({out!r})\nsys.exit({code})\n")
+        return root
+
+    def test_a_failed_shared_plan_is_open_work(self):
+        bundle = Path(tempfile.mkdtemp())
+        real = m.prepare
+        m.prepare = lambda bundle, apply: {"holds": [], "changes": []}
+        try:
+            for code, out in ((2, '{"error": "boom"}'), (4, '{"error": "boom"}'), (0, '{"error": "boom"}'),
+                              (3, '{"warning": "w", "holds": []}'), (1, "not json"), (0, "[]"), (0, "{}"),
+                              (0, '{"holds": [], "held": 0, "changed": "3"}'), (1, '{"holds": [], "held": 0, "changed": 0}'),
+                              (0, '{"holds": [{"path": "/x.md"}], "held": 1, "changed": 0}'),
+                              (1, '{"holds": [], "held": 2, "changed": 0}'),
+                              (1, '{"holds": ["x"], "held": 1, "changed": 0}'),
+                              (0, '{"holds": [], "changed": 0}')):
+                why = m._open_work(bundle, self._fake_sbc(code, out))
+                self.assertIsNotNone(why, (code, out))
+                self.assertIn("failed", why)
+            ok = '{"holds": [], "held": 0, "changed": 0}'
+            self.assertIsNone(m._open_work(bundle, self._fake_sbc(0, ok)))
+            reason = "legacy writer spelling is ambiguous: ambiguous legacy spelling of okf_version at line 2"
+            version = '{"holds": [{"path": "/index.md", "reason": "%s"}], "held": 1, "changed": 0}' % reason
+            self.assertIsNone(m._open_work(bundle, self._fake_sbc(1, version)))
+            other = version.replace('"/index.md"', '"/tables/x.md"')
+            self.assertIn("held", m._open_work(bundle, self._fake_sbc(1, other)))
+            bad = version.replace(reason, "okf_version has a comment")
+            self.assertIn("held", m._open_work(bundle, self._fake_sbc(1, bad)))
+        finally:
+            m.prepare = real
+
+    def test_declare_does_not_set_the_version_when_the_plan_fails(self):
+        bundle = Path(tempfile.mkdtemp())
+        (bundle / "index.md").write_text("---\ntitle: x\n---\n")
+        real_p, real_v = m.prepare, m.validate
+        m.prepare = lambda bundle, apply: {"holds": [], "changes": []}
+        m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        try:
+            report = m.declare(bundle, apply=True, sbc=self._fake_sbc(2, '{"error": "boom"}'))
+        finally:
+            m.prepare, m.validate = real_p, real_v
+        self.assertFalse(report["declared"])
+        self.assertNotIn("okf_version", (bundle / "index.md").read_text())
+
+    def test_a_commented_version_line_is_not_rewritten(self):
+        bundle = Path(tempfile.mkdtemp())
+        (bundle / "index.md").write_text('---\nokf_version: "0.2"  # pinned\n---\n')
+        real_o, real_v = m._open_work, m.validate
+        m._open_work = lambda bundle, sbc: None
+        m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        try:
+            report = m.declare(bundle, apply=True, sbc=None)
+        finally:
+            m._open_work, m.validate = real_o, real_v
+        self.assertFalse(report["declared"])
+        self.assertIn("# pinned", (bundle / "index.md").read_text())
+
+    @unittest.skipUnless(m.yaml, "needs PyYAML")
+    def test_wrapped_values_are_held(self):
+        for fm in ("description: first part\n  second part", "description:\n  first part\n  second part",
+                   "meta:\n  k: first\n    second", "meta:\n  notes: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2",
+                   "meta:\n  k: 1\n  k: 2", "a: &x 1\nb: *x",
+                   "description: |+\n  kept\n\n", "version: 1.10", "id: 007",
+                   "meta:\n  version: 1.10", "tags:\n  - 007"):
+            self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\ntitle: X\n---\nbody\n"), fm)
+
+    @unittest.skipUnless(m.yaml, "needs PyYAML")
+    def test_block_scalars_the_reader_keeps_are_not_held(self):
+        for fm in ("description: >\n  folded text", "description: |\n  line one\n  line two", "name: 'padded  '",
+                   "timestamp: 2026-02-30"):
+            self.assertIsNone(m._frontmatter_doubt(f"---\ntitle: X\n{fm}\n---\nbody\n"), fm)
+
+    def test_without_pyyaml_every_multi_line_scalar_is_held(self):
+        real, m.yaml = m.yaml, None
+        try:
+            self.assertIsNotNone(m._frontmatter_doubt("---\ndescription:\n  first part\n---\nb\n"))
+            for fm in ("meta:\n  k: first\n    second", "tags:\n  - a", "description: |\n  # heading", 'title: "first\n# second"'):
+                self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\n---\nb\n"), fm)
+        finally:
+            m.yaml = real
+
+    @unittest.skipUnless(m.yaml, "needs PyYAML")
+    def test_lists_and_nested_maps_are_not_held(self):
+        self.assertIsNone(m._frontmatter_doubt("---\ntitle: X\ntags:\n  - a\n  - b\nmeta:\n  k: v\n---\nb\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
