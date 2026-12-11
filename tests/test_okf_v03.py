@@ -603,7 +603,8 @@ class SimonReview(unittest.TestCase):
         try:
             for code, out in ((2, '{"error": "boom"}'), (4, '{"error": "boom"}'), (0, '{"error": "boom"}'),
                               (3, '{"warning": "w", "holds": []}'), (1, "not json"), (0, "[]"), (0, "{}"),
-                              (0, '{"holds": [], "changed": "3"}')):
+                              (0, '{"holds": [], "changed": "3"}'), (1, '{"holds": [], "changed": 0}'),
+                              (0, '{"holds": [{"path": "/x.md"}], "changed": 0}')):
                 why = m._open_work(bundle, self._fake_sbc(code, out))
                 self.assertIsNotNone(why, (code, out))
                 self.assertIn("failed", why)
@@ -624,9 +625,22 @@ class SimonReview(unittest.TestCase):
         self.assertFalse(report["declared"])
         self.assertNotIn("okf_version", (bundle / "index.md").read_text())
 
+    def test_a_commented_version_line_is_not_rewritten(self):
+        bundle = Path(tempfile.mkdtemp())
+        (bundle / "index.md").write_text('---\nokf_version: "0.2"  # pinned\n---\n')
+        real_o, real_v = m._open_work, m.validate
+        m._open_work = lambda bundle, sbc: None
+        m.validate = lambda bundle: (0, 0, "0 errors, 0 warnings")
+        try:
+            report = m.declare(bundle, apply=True, sbc=None)
+        finally:
+            m._open_work, m.validate = real_o, real_v
+        self.assertFalse(report["declared"])
+        self.assertIn("# pinned", (bundle / "index.md").read_text())
+
     def test_wrapped_values_are_held(self):
         for fm in ("description: first part\n  second part", "description:\n  first part\n  second part",
-                   "meta:\n  k: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2"):
+                   "meta:\n  k: first\n    second", "meta:\n  notes: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2"):
             self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\ntitle: X\n---\nbody\n"), fm)
 
     def test_block_scalars_the_reader_keeps_are_not_held(self):

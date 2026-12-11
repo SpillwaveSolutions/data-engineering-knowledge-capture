@@ -289,10 +289,15 @@ def _open_work(bundle: Path, sbc: Path | None) -> str | None:
     failed = [k for k in ("error", "rollback", "warning") if shared.get(k)]
     if proc.returncode not in (0, 1) or failed:
         return f"the shared plan failed (exit {proc.returncode}): {failed or 'no error key'}"
-    if not isinstance(shared.get("holds"), list) or not isinstance(shared.get("changed"), int):
+    holds, changed = shared.get("holds"), shared.get("changed")
+    if not isinstance(holds, list) or not isinstance(changed, int) or isinstance(changed, bool):
         return "the shared plan failed: its report has no holds list or changed count"
+    if (proc.returncode == 1) != bool(holds):
+        return f"the shared plan failed: exit {proc.returncode} does not match {len(holds)} holds"
     # The root okf_version line is the one hold that declare itself resolves.
-    holds = [h for h in shared.get("holds") or []
+    # The root okf_version line is the one hold that declare itself resolves.
+    # Core holds it even after declare, so declare refuses a commented line itself.
+    holds = [h for h in holds
              if not (h.get("path") == "/index.md" and "okf_version" in str(h.get("reason")))]
     if holds or shared.get("changed"):
         return f"the shared plan has {len(holds)} held and {shared.get('changed')} pending files"
@@ -321,6 +326,10 @@ def declare(bundle: Path, apply: bool, sbc: Path | None = None) -> dict:
     if len(found) > 1:
         report["declared"] = False
         report["reason"] = "root index.md has more than one okf_version line"
+        return report
+    if found and "#" in found[0].group(0):
+        report["declared"] = False
+        report["reason"] = "root okf_version line has a comment; edit it by hand"
         return report
     if found and found[0].group(0) == 'okf_version: "0.3"':
         report["declared"] = True
