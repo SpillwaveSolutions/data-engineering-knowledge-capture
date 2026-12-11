@@ -602,7 +602,8 @@ class SimonReview(unittest.TestCase):
         m.prepare = lambda bundle, apply: {"holds": [], "changes": []}
         try:
             for code, out in ((2, '{"error": "boom"}'), (4, '{"error": "boom"}'), (0, '{"error": "boom"}'),
-                              (3, '{"warning": "w", "holds": []}'), (1, "not json"), (0, "[]")):
+                              (3, '{"warning": "w", "holds": []}'), (1, "not json"), (0, "[]"), (0, "{}"),
+                              (0, '{"holds": [], "changed": "3"}')):
                 why = m._open_work(bundle, self._fake_sbc(code, out))
                 self.assertIsNotNone(why, (code, out))
                 self.assertIn("failed", why)
@@ -623,10 +624,22 @@ class SimonReview(unittest.TestCase):
         self.assertFalse(report["declared"])
         self.assertNotIn("okf_version", (bundle / "index.md").read_text())
 
-    def test_wrapped_or_block_values_are_held(self):
-        for fm in ("description: first part\n  second part", "description: >\n  folded text",
-                   "description: |\n  line one\n  line two"):
-            self.assertIn("description", m._frontmatter_doubt(f"---\ntitle: X\n{fm}\n---\nbody\n") or "", fm)
+    def test_wrapped_values_are_held(self):
+        for fm in ("description: first part\n  second part", "description:\n  first part\n  second part",
+                   "meta:\n  k: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2"):
+            self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\ntitle: X\n---\nbody\n"), fm)
+
+    def test_block_scalars_the_reader_keeps_are_not_held(self):
+        for fm in ("description: >\n  folded text", "description: |\n  line one\n  line two"):
+            self.assertIsNone(m._frontmatter_doubt(f"---\ntitle: X\n{fm}\n---\nbody\n"), fm)
+
+    def test_without_pyyaml_every_multi_line_scalar_is_held(self):
+        real, m.yaml = m.yaml, None
+        try:
+            self.assertIsNotNone(m._frontmatter_doubt("---\ndescription:\n  first part\n---\nb\n"))
+            self.assertIsNone(m._frontmatter_doubt("---\ntags:\n  - a\n---\nb\n"))
+        finally:
+            m.yaml = real
 
     def test_lists_and_nested_maps_are_not_held(self):
         self.assertIsNone(m._frontmatter_doubt("---\ntitle: X\ntags:\n  - a\n  - b\nmeta:\n  k: v\n---\nb\n"))

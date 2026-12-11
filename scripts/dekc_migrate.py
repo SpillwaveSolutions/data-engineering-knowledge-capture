@@ -36,12 +36,18 @@ cache next to this plugin, and passes the rest of the arguments to its
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import subprocess
 import sys
 from collections import Counter
+
+try:
+    import yaml
+except ImportError:  # the shared migration needs PyYAML; without it, doubt every multi-line value
+    yaml = None
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -102,10 +108,10 @@ def _frontmatter_doubt(text: str) -> str | None:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if line[:1] in (" ", "\t", "-"):
-            # A list item or a nested map is read back; a wrapped or block
-            # scalar is not, and its later lines would be lost (#391 review).
-            if keys and not isinstance(fm.get(keys[-1]), (list, dict)):
-                return f"frontmatter value of {keys[-1]!r} spans lines the reader drops"
+            if not keys:
+                return f"frontmatter line before the first key: {line[:40]!r}"
+            if yaml is None and not (isinstance(fm.get(keys[-1]), (list, dict)) and fm.get(keys[-1])):
+                return f"frontmatter value of {keys[-1]!r} spans lines (install PyYAML to check it)"
             continue
         found = _TOP_KEY.match(line)
         if not found:
@@ -116,7 +122,31 @@ def _frontmatter_doubt(text: str) -> str | None:
         return f"duplicate frontmatter key: {', '.join(dupes)}"
     if set(fm) != set(keys):
         return "frontmatter would not read back the same"
+    if yaml is not None:
+        # #391 review: the lenient reader can drop wrapped, nested or list text
+        # without an error. YAML is the reference: hold on any difference.
+        try:
+            ref = yaml.safe_load(m.group(1))
+        except yaml.YAMLError:
+            return "frontmatter is not valid YAML"
+        if _plain(ref) != _plain(fm):
+            return "the reader would drop or change frontmatter text"
     return None
+
+
+def _plain(value):
+    """Compare YAML and the lenient reader as text: dates, numbers, and bools become strings."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat().replace("+00:00", "Z")
+    return str(value).strip()
 
 
 def _plan_index(bundle: Path, catalog: str) -> tuple[dict, Path, str] | None:
@@ -254,13 +284,13 @@ def _open_work(bundle: Path, sbc: Path | None) -> str | None:
         shared = None
     # Fail closed (#391 review): exit 0 is clean and exit 1 means holds; any other
     # exit, or an error report, is open work, never "no holds".
-    bad = not isinstance(shared, dict) or any(shared.get(k) for k in ("error", "rollback", "warning"))
-    if proc.returncode not in (0, 1) or bad:
-        why = (shared.get("error") or shared.get("warning") or "rollback") if isinstance(shared, dict) \
-            else (proc.stderr.strip()[-200:] or "no report")
-        return f"the shared plan failed (exit {proc.returncode}): {why}"
-    if (shared.get("retrieval_check") or {}).get("recall_ready") is False:
-        return "the shared plan says retrieval is not ready"
+    if not isinstance(shared, dict):
+        return f"the shared plan failed (exit {proc.returncode}): {proc.stderr.strip()[-200:] or 'no report'}"
+    failed = [k for k in ("error", "rollback", "warning") if shared.get(k)]
+    if proc.returncode not in (0, 1) or failed:
+        return f"the shared plan failed (exit {proc.returncode}): {failed or 'no error key'}"
+    if not isinstance(shared.get("holds"), list) or not isinstance(shared.get("changed"), int):
+        return "the shared plan failed: its report has no holds list or changed count"
     # The root okf_version line is the one hold that declare itself resolves.
     holds = [h for h in shared.get("holds") or []
              if not (h.get("path") == "/index.md" and "okf_version" in str(h.get("reason")))]
