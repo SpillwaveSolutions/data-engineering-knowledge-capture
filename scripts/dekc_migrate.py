@@ -110,7 +110,8 @@ def _frontmatter_doubt(text: str) -> str | None:
         if line[:1] in (" ", "\t", "-"):
             if not keys:
                 return f"frontmatter line before the first key: {line[:40]!r}"
-            if yaml is None and not (isinstance(fm.get(keys[-1]), (list, dict)) and fm.get(keys[-1])):
+            if yaml is None:
+                # ponytail: without a reference parser, hold every multi-line value; install PyYAML to migrate them
                 return f"frontmatter value of {keys[-1]!r} spans lines (install PyYAML to check it)"
             continue
         found = _TOP_KEY.match(line)
@@ -294,7 +295,6 @@ def _open_work(bundle: Path, sbc: Path | None) -> str | None:
         return "the shared plan failed: its report has no holds list or changed count"
     if (proc.returncode == 1) != bool(holds):
         return f"the shared plan failed: exit {proc.returncode} does not match {len(holds)} holds"
-    # The root okf_version line is the one hold that declare itself resolves.
     # The root okf_version line is the one hold that declare itself resolves.
     # Core holds it even after declare, so declare refuses a commented line itself.
     holds = [h for h in holds

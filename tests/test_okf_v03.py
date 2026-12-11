@@ -638,11 +638,13 @@ class SimonReview(unittest.TestCase):
         self.assertFalse(report["declared"])
         self.assertIn("# pinned", (bundle / "index.md").read_text())
 
+    @unittest.skipUnless(m.yaml, "needs PyYAML")
     def test_wrapped_values_are_held(self):
         for fm in ("description: first part\n  second part", "description:\n  first part\n  second part",
                    "meta:\n  k: first\n    second", "meta:\n  notes: first\n    second", "tags:\n  - a long\n    wrapped", "  stray: 1\nx: 2"):
             self.assertIsNotNone(m._frontmatter_doubt(f"---\n{fm}\ntitle: X\n---\nbody\n"), fm)
 
+    @unittest.skipUnless(m.yaml, "needs PyYAML")
     def test_block_scalars_the_reader_keeps_are_not_held(self):
         for fm in ("description: >\n  folded text", "description: |\n  line one\n  line two"):
             self.assertIsNone(m._frontmatter_doubt(f"---\ntitle: X\n{fm}\n---\nbody\n"), fm)
@@ -651,7 +653,7 @@ class SimonReview(unittest.TestCase):
         real, m.yaml = m.yaml, None
         try:
             self.assertIsNotNone(m._frontmatter_doubt("---\ndescription:\n  first part\n---\nb\n"))
-            self.assertIsNone(m._frontmatter_doubt("---\ntags:\n  - a\n---\nb\n"))
+            self.assertIsNotNone(m._frontmatter_doubt("---\nmeta:\n  k: first\n    second\n---\nb\n"))
         finally:
             m.yaml = real
 
