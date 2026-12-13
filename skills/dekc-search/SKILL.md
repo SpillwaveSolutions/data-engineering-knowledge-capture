@@ -12,13 +12,15 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --en
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --no-index --rg
 ```
 
-Default `--rank bm25` (`scripts/dekc_rank.py`): OR-semantics BM25 over every
-concept with whole-bundle statistics, whole word tokens (identifiers such as
-`fct_orders` kept whole and split), English stop words dropped. Only title,
-description, tags and body are scored; status and trust keys never are.
+Default `--rank terms`: AND match on whole words (never substrings), stop
+words dropped, `title×10 / description×5 / tags×4 / min(body,8)`.
 
-`--rank terms` is the legacy AND match: whole words, stop words dropped,
-`title×10 / description×5 / tags×4 / min(body,8)`. Its ladder is SQLite
+`--rank bm25` (`scripts/dekc_rank.py`) is opt-in: OR-semantics BM25 over every
+concept with whole-bundle statistics, whole word tokens (identifiers such as
+`fct_orders` kept whole), English stop words dropped. Only title,
+description, tags and body are scored; status and trust keys never are. The
+#406 lab score found it ranked below `terms` on the lab's DEKC question sets,
+so it is not the default. Its ladder is SQLite
 index → ripgrep → full scan. Ranking stays in Python, so
 `--engine scan` and the index path return the same scores. `--engine fts`
 uses FTS5 MATCH (prefix tokens; not score-identical). Missing index or rg

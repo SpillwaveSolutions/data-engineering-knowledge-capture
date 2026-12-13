@@ -47,23 +47,30 @@ class ReferenceSearch(unittest.TestCase):
                 f"---\ntype: Table\ntitle: {t}\ndescription: {t}\ntimestamp: \"2026-08-03T19:00:00Z\"\n"
                 f"verified:\n  - by: okf-migrate/0.3\n    at: \"2026-08-03T19:00:00Z\"\n---\n\n# {t}\n\n{b}\n")
 
-    def ids(self, q):
+    def ids(self, q, rank="terms"):
         p = subprocess.run([sys.executable, str(REPO / "scripts/dekc_search.py"), q, "--bundle", str(self.d),
-                            "--limit", "8", "--json", "--rebuild"], capture_output=True, text=True, check=True)
+                            "--limit", "8", "--json", "--rebuild", "--rank", rank],
+                           capture_output=True, text=True, check=True)
         j = json.loads(p.stdout)
         return [Path(r["path"]).stem for r in j.get("hits", j.get("results", []))]
 
     def test_reference_found_first_and_matched_whole(self):
-        for q in ("IF-123", "What does IF-123 change?", "IF-123 payment retry timeout"):
-            got = self.ids(q)
-            self.assertTrue(got and got[0] == "if-ref", (q, got))
-        got = self.ids("IF-123")
-        for bad in ("other-ref", "if-split", "if-near-id", "if-word", "if-substr"):
-            self.assertNotIn(bad, got)
+        # terms (default) ANDs every word, so the natural-language question
+        # ("change" is on no page) runs under bm25 only.
+        for rank, qs in (("terms", ("IF-123", "IF-123 payment retry timeout")),
+                         ("bm25", ("IF-123", "What does IF-123 change?", "IF-123 payment retry timeout"))):
+            for q in qs:
+                got = self.ids(q, rank)
+                self.assertTrue(got and got[0] == "if-ref", (rank, q, got))
+        for rank in ("terms", "bm25"):
+            got = self.ids("IF-123", rank)
+            for bad in ("other-ref", "if-split", "if-near-id", "if-word", "if-substr"):
+                self.assertNotIn(bad, got, rank)
 
     def test_plain_if_and_absent_reference_return_nothing(self):
-        self.assertEqual(self.ids("if"), [])
-        self.assertEqual(self.ids("IF-999"), [])
+        for rank in ("terms", "bm25"):
+            self.assertEqual(self.ids("if", rank), [], rank)
+            self.assertEqual(self.ids("IF-999", rank), [], rank)
 
 
 if __name__ == "__main__":

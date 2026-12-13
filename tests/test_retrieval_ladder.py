@@ -218,7 +218,7 @@ class TestSampleSearchCompat(unittest.TestCase):
 
 
 class TestWholeWordBM25(unittest.TestCase):
-    """planning-board #406: BM25 default, whole words, stop words, metadata inert."""
+    """planning-board #406: whole words, stop words, metadata inert; terms default, BM25 opt-in."""
 
     def _bundle(self, meta: str) -> Path:
         tmp = Path(tempfile.mkdtemp())
@@ -235,12 +235,22 @@ class TestWholeWordBM25(unittest.TestCase):
             )
         return tmp
 
-    def test_default_is_bm25_and_or_semantics(self):
+    def test_bm25_is_or_semantics(self):
         b = self._bundle("")
-        hits, engine = search(b, "what is the daily revenue", limit=5)
+        hits, engine = search(b, "what is the daily revenue", limit=5, rank="bm25")
         self.assertEqual(engine, "scan")
         self.assertEqual(hits[0]["path"], "/tables/orders.md")
         self.assertIn("/tables/returns.md", [h["path"] for h in hits])
+
+    def test_default_is_whole_word_terms(self):
+        """#406 lab score: terms stays the default; bm25 ranked below it."""
+        b = self._bundle("")
+        hits, _ = search(b, "what is the daily revenue", limit=5, use_index=False, use_rg=False)
+        self.assertEqual([h["path"] for h in hits], ["/tables/orders.md"])
+        import subprocess
+        script = Path(__file__).resolve().parents[1] / "scripts" / "dekc_search.py"
+        out = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True).stdout
+        self.assertIn("terms (default)", " ".join(out.split()))
 
     def test_substrings_and_stop_words_match_nothing(self):
         b = self._bundle("verified: false\n")

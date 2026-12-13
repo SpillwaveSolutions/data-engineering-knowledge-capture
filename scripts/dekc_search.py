@@ -103,7 +103,7 @@ def search(
     use_rg: bool | None = None,
     use_index: bool | None = None,
     index_engine: str = "index",
-    rank: str = "bm25",
+    rank: str = "terms",
 ) -> tuple[list[dict[str, Any]], str]:
     if rank == "bm25":
         return _search_bm25(bundle, query, types=types, limit=limit, path_prefix=path_prefix), "scan"
@@ -284,10 +284,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rank",
         choices=("bm25", "terms"),
-        default="bm25",
-        help="bm25 (default): OR-semantics BM25 over every concept, whole words, stop words "
-        "dropped, whole-bundle statistics. terms: legacy AND-matched whole-word counts "
-        "over index/rg candidates.",
+        default="terms",
+        help="terms (default): AND-matched whole-word counts (title x10, description x5, "
+        "tags x4, body up to 8), stop words dropped, over index/rg candidates. bm25: "
+        "opt-in OR-semantics BM25 over every concept with whole-bundle statistics "
+        "(#406 lab score: it ranked worse than terms on the lab's DEKC sets).",
     )
     parser.add_argument(
         "--rg",
