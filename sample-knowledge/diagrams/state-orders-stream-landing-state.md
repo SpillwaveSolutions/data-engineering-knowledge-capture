@@ -4,17 +4,28 @@ title: orders-stream-landing-state
 description: state diagram for ingestion job /ingestion/orders-stream-landing.md
 diagram_kind: state
 language: mermaid
-tags: [diagram, state, mermaid, dekc]
+tags:
+  - diagram
+  - state
+  - mermaid
+  - dekc
 timestamp: "2026-08-09T12:26:46Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: diagram-state-orders-stream-landing-state
 truth_state: current
-subjects: [/ingestion/orders-stream-landing.md]
+subjects:
+  - /ingestion/orders-stream-landing.md
 links:
-- target: /ingestion/orders-stream-landing.md
-  rel: documents
+  - target: /ingestion/orders-stream-landing.md
+    to: /ingestion/orders-stream-landing.md
+    rel: documents
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T12:26:46Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # orders-stream-landing-state

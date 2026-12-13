@@ -4,17 +4,28 @@ title: daily-medallion-orders-class
 description: class diagram for workflow /workflows/daily-medallion-orders.md
 diagram_kind: class
 language: mermaid
-tags: [diagram, class, mermaid, dekc]
+tags:
+  - diagram
+  - class
+  - mermaid
+  - dekc
 timestamp: "2026-08-09T12:22:18Z"
-status: active
-verified: true
-generated: true
+status: stable
 wiki_key: diagram-class-daily-medallion-orders-class
 truth_state: current
-subjects: [/workflows/daily-medallion-orders.md]
+subjects:
+  - /workflows/daily-medallion-orders.md
 links:
-- target: /workflows/daily-medallion-orders.md
-  rel: documents
+  - target: /workflows/daily-medallion-orders.md
+    to: /workflows/daily-medallion-orders.md
+    rel: documents
+verified:
+  - by: okf-migrate/0.3
+    at: "2026-08-09T12:22:18Z"
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: true
 ---
 
 # daily-medallion-orders-class

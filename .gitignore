@@ -43,3 +43,4 @@ src/routeTree.gen.ts
 **/.dekc/index.sqlite-wal
 **/.dekc/index.sqlite-shm
 
+.council/

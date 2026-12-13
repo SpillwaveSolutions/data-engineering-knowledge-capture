@@ -3,16 +3,21 @@ type: SqlArtifact
 title: customer_ltv (SQL)
 description: Discovered SQL from gold/marts/customer_ltv.sql
 dialect: sql
-tags: [sql, dekc]
+tags:
+  - sql
+  - dekc
 timestamp: "2026-08-09T10:28:10Z"
-status: active
-verified: false
-generated: true
+status: stable
 wiki_key: sql-customer-ltv
 truth_state: current
 links:
-- target: /queries/customer-ltv.md
-  rel: implements
+  - target: /queries/customer-ltv.md
+    to: /queries/customer-ltv.md
+    rel: implements
+x-sbc-record: active
+x-sbc-legacy:
+  generated: true
+  verified: false
 ---
 
 # customer_ltv (SQL)
@@ -26,3 +31,7 @@ SELECT
 FROM silver.orders
 GROUP BY customer_id;
 ```
+
+## Related
+
+- implements: [customer-ltv](/queries/customer-ltv.md)

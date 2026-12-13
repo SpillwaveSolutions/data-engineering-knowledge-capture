@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
+    edge_target,
     append_log,
     list_concepts,
     path_for_type,
@@ -285,7 +286,7 @@ def brain_query(
             lines.append(
                 "- Links: "
                 + ", ".join(
-                    f"{l.get('rel', 'related_to')}→`{l.get('target')}`"
+                    f"{l.get('rel', 'related_to')}→`{edge_target(l)}`"
                     for l in links[:6]
                     if isinstance(l, dict)
                 )

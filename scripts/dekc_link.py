@@ -11,10 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_lineage import FORWARD_FLOW, REVERSE_FLOW
 from dekc_common import (  # noqa: E402
     DEFAULT_RELATIONS,
-    add_typed_link,
+    add_edge,
     append_log,
-    dump_frontmatter,
     emit_write_event,
+    iter_typed_edges,
     parse_frontmatter,
     resolve_author,
     resolve_knowledge_root,
@@ -45,13 +45,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"missing source {src}", file=sys.stderr)
         return 1
     tgt = args.tgt if args.tgt.startswith("/") else "/" + args.tgt.lstrip("/")
-    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    add_typed_link(fm, tgt, args.rel)
-    fm["author"] = author
-    # ensure body link
-    if tgt not in body:
-        body = body.rstrip() + f"\n\n- [{Path(tgt).stem}]({tgt}) (`{args.rel}`)\n"
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+    # v0.3 shapes, and a "## Related" body link that mirrors the edge (#369).
+    fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    if (tgt, args.rel) in iter_typed_edges(fm):
+        print(f"already linked {src} -[{args.rel}]-> {tgt}")
+        return 0
+    if not add_edge(path, tgt, args.rel, author=author):
+        print(f"held {src}: the page was not changed", file=sys.stderr)
+        return 3
+    fm, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
     emit_write_event(
         bundle,
         author=author,

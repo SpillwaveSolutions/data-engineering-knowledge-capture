@@ -17,7 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
-    add_typed_link,
+    add_edge,
     append_log,
     concept_ref,
     ensure_bundle,
@@ -28,8 +28,6 @@ from dekc_common import (  # noqa: E402
     slugify,
     utc_now,
     write_knowledge,
-    parse_frontmatter,
-    dump_frontmatter,
 )
 
 DIAGRAM_KINDS = (
@@ -555,12 +553,7 @@ def capture_diagram(
 
 
 def _patch_subject(bundle: Path, src_ref: str, dst_ref: str, rel: str) -> None:
-    path = bundle / src_ref.lstrip("/")
-    if not path.is_file():
-        return
-    fm, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    add_typed_link(fm, dst_ref, rel)
-    path.write_text(dump_frontmatter(fm) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+    add_edge(bundle / src_ref.lstrip("/"), dst_ref, rel)
 
 
 def list_templates() -> dict[str, list[str]]:

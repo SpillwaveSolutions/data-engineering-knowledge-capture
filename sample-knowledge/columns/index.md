@@ -1,12 +1,6 @@
----
-type: Catalog
-title: Columns
-description: Catalog of columns concepts
-timestamp: "2026-08-09T10:28:09Z"
-tags: [catalog, columns, dekc]
----
-
 # Columns
+
+Catalog of columns concepts
 
 Concepts in this catalog:
 
@@ -26,3 +20,5 @@ Concepts in this catalog:
 - [orders.order_id](/columns/silver-orders-order-id.md)
 - [orders.order_ts](/columns/silver-orders-order-ts.md)
 - [orders.status](/columns/silver-orders-status.md)
+
+<!-- x-sbc-legacy: {"description": "Catalog of columns concepts", "tags": ["catalog", "columns", "dekc"], "timestamp": "2026-08-09T10:28:09Z", "title": "Columns", "type": "Catalog"} -->
