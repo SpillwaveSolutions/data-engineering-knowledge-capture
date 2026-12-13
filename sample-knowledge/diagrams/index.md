@@ -1,12 +1,6 @@
----
-type: Catalog
-title: Diagrams
-description: Catalog of diagrams concepts
-timestamp: "2026-08-09T12:22:13Z"
-tags: [catalog, diagrams, dekc]
----
-
 # Diagrams
+
+Catalog of diagrams concepts
 
 Concepts in this catalog:
 
@@ -20,3 +14,5 @@ Concepts in this catalog:
 - [orders-stream-landing-sequence](/diagrams/sequence-orders-stream-landing-sequence.md)
 - [daily-medallion-orders-state](/diagrams/state-daily-medallion-orders-state.md)
 - [orders-stream-landing-state](/diagrams/state-orders-stream-landing-state.md)
+
+<!-- x-sbc-legacy: {"description": "Catalog of diagrams concepts", "tags": ["catalog", "diagrams", "dekc"], "timestamp": "2026-08-09T12:22:13Z", "title": "Diagrams", "type": "Catalog"} -->
