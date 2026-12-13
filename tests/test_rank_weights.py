@@ -53,10 +53,11 @@ class IntactIdentifier(unittest.TestCase):
         self.assertEqual(got[0], "/tables/order_daily.md", got)
 
     def test_parts_dropped_only_when_identifier_present(self):
-        df = {"order_daily": 1, "order": 13, "daily": 13}
+        order, daily = dekc_rank.stem("order"), dekc_rank.stem("daily")
+        df = {"order_daily": 1, order: 13, daily: 13}
         self.assertEqual(dekc_rank.query_terms("order_daily", df), ["order_daily"])
-        df2 = {"order": 13, "daily": 13}
-        self.assertEqual(dekc_rank.query_terms("order_daily", df2), ["order", "daily"])
+        df2 = {order: 13, daily: 13}
+        self.assertEqual(dekc_rank.query_terms("order_daily", df2), [order, daily])
 
 
 if __name__ == "__main__":
