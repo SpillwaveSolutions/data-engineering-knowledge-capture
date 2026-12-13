@@ -77,14 +77,50 @@ def as_text(v: Any) -> str:
     return str(v)
 
 
+# Field weights (#406 lab score, L5): main weighted a title hit 10x and a
+# description hit 5x; plain BM25 over one blob lost that and let long pages
+# that mention a word in passing beat the page named for it. Title and
+# description tokens are counted this many times (a BM25F-style boost).
+TITLE_WEIGHT = 3
+DESCRIPTION_WEIGHT = 2
+
+
 def doc_text(fm: dict[str, Any], body: str) -> str:
     return "\n".join([as_text(fm.get("title")), as_text(fm.get("description")), as_text(fm.get("tags")), body])
+
+
+def doc_tokens(fm: dict[str, Any], body: str) -> list[str]:
+    """Scored tokens of a concept: body and tags once, description
+    DESCRIPTION_WEIGHT times, title TITLE_WEIGHT times."""
+    title = tokenize(as_text(fm.get("title")))
+    desc = tokenize(as_text(fm.get("description")))
+    rest = tokenize("\n".join([as_text(fm.get("tags")), body]))
+    return title * TITLE_WEIGHT + desc * DESCRIPTION_WEIGHT + rest
+
+
+def query_terms(query: str, df: Counter) -> list[str]:
+    """Query tokens found in the bundle. An identifier the bundle holds whole
+    (``order_daily``) replaces its split parts, so ``order`` and ``daily``
+    cannot pull in every page that says either word (#406 lab score, L5)."""
+    toks = tokenize(query)
+    low = REF_RE.sub(" ", query).lower()
+    drop: set[str] = set()
+    for ident in re.findall(r"[a-z0-9]+(?:[._-][a-z0-9]+)+", low):
+        if df.get(ident):
+            parts = [stem(t) for t in re.findall(r"[a-z0-9]+", ident)]
+            drop.update(parts)
+    seen: list[str] = []
+    for t in toks:
+        if t in drop or not df.get(t) or t in seen:
+            continue
+        seen.append(t)
+    return seen
 
 
 def rank(notes: dict[str, tuple[dict[str, Any], str]], query: str,
          k1: float = 1.5, b: float = 0.75) -> list[tuple[str, float]]:
     """Rank ``notes`` (path -> (frontmatter, body)) for ``query``, best first, score > 0."""
-    docs = {p: tokenize(doc_text(fm, body)) for p, (fm, body) in notes.items()}
+    docs = {p: doc_tokens(fm, body) for p, (fm, body) in notes.items()}
     n = len(docs)
     if not n:
         return []
@@ -92,7 +128,7 @@ def rank(notes: dict[str, tuple[dict[str, Any], str]], query: str,
     df: Counter = Counter()
     for toks in docs.values():
         df.update(set(toks))
-    q = [t for t in tokenize(query) if df.get(t)]
+    q = query_terms(query, df)
     if not q:
         return []
     out: list[tuple[str, float]] = []
