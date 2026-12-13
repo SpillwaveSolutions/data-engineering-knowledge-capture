@@ -12,7 +12,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --en
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dekc_search.py" revenue --rank terms --no-index --rg
 ```
 
-Default `--rank terms`: AND match on whole words (never substrings), stop
+Default `--rank terms`: AND match on whole words (never substrings; plain
+words match by Porter2 stem, identifiers as written), stop
 words dropped, `title×10 / description×5 / tags×4 / min(body,8)`.
 
 `--rank bm25` (`scripts/dekc_rank.py`) is opt-in: OR-semantics BM25 over every

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -41,8 +42,25 @@ def tokenize(q: str) -> list[str]:
 
 
 def _count(hay: str, term: str) -> int:
-    """Whole-word occurrences of ``term`` in ``hay`` (both lowercase)."""
-    return len(re.findall(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", hay))
+    """Whole-word occurrences of ``term`` in ``hay`` (both lowercase). A plain
+    word matches every word with the same Porter2 stem ("pipelines" matches
+    "pipeline"); an identifier or reference (``fct_orders``, ``if-123``)
+    matches only as written."""
+    if re.search(r"[._-]", term):
+        return len(re.findall(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", hay))
+    want = dekc_rank.stem(term)
+    return sum(1 for w in re.findall(r"[a-z0-9]+", hay) if w == term or dekc_rank.stem(w) == want)
+
+
+def _prefilter_term(term: str) -> str:
+    """Substring the index/rg prefilter looks for. A plain word is matched by
+    stem in ``_count``, so the prefilter uses the part the word shares with its
+    Porter2 stem ("pipelines" -> "pipeline", "daily" -> "dail"); identifiers
+    keep their whole form."""
+    if re.search(r"[._-]", term):
+        return term
+    common = os.path.commonprefix([term, dekc_rank.stem(term)])
+    return common if len(common) >= 3 else term
 
 
 def candidate_files(
@@ -115,7 +133,7 @@ def search(
     results: list[dict[str, Any]] = []
     files, engine = candidate_files(
         bundle,
-        terms,
+        [_prefilter_term(t) for t in terms],
         path_prefix=path_prefix,
         use_rg=use_rg,
         use_index=use_index,

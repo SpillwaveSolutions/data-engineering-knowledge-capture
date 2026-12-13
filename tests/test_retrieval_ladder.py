@@ -333,6 +333,15 @@ class TestStemmingAndWholeWords(unittest.TestCase):
         hits, _ = search(b, "pipelines", limit=5, use_index=False, use_rg=False)
         self.assertEqual([h["path"] for h in hits], ["/tables/gate.md"])
 
+    def test_index_prefilter_keeps_inflected_forms(self):
+        """The default terms ranker matches by stem, so the index prefilter must
+        not drop a page that holds only another form of the word."""
+        b = self._bundle()
+        for q in ("table", "pipelines", "tables"):
+            scan, _ = search(b, q, limit=5, use_index=False, use_rg=False)
+            idx, engine = search(b, q, limit=5, use_index=True, use_rg=False)
+            self.assertEqual([h["path"] for h in idx], [h["path"] for h in scan], (q, engine))
+
 
 if __name__ == "__main__":
     unittest.main()
