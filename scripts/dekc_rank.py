@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""BM25 ranking for DEKC search (default ``dekc_search.py --rank bm25``).
+"""BM25 ranking for DEKC search (opt-in ``dekc_search.py --rank bm25``; the
+default is ``--rank terms`` since the #406 lab score).
 
 Planning-board #406 found the same defects in every second-brain retriever:
 AND-matched raw substrings ("log" matched "catalog"), no stop words, and
