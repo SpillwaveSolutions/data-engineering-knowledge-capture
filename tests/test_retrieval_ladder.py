@@ -314,7 +314,8 @@ class TestStemmingAndWholeWords(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         (tmp / "tables").mkdir()
         rows = {"notifier": ("Notifier", "We notify owners and diff the tables nightly."),
-                "gate": ("Gate", "Runs if the pipeline was created.")}
+                "gate": ("Gate", "Runs if the pipeline was created."),
+                "geo": ("Geo", "One city under a clear sky.")}
         for slug, (title, body) in rows.items():
             (tmp / f"tables/{slug}.md").write_text(
                 f"---\ntype: Table\ntitle: {title}\n---\n# {title}\n{body}\n", encoding="utf-8")
@@ -337,10 +338,18 @@ class TestStemmingAndWholeWords(unittest.TestCase):
         """The default terms ranker matches by stem, so the index prefilter must
         not drop a page that holds only another form of the word."""
         b = self._bundle()
-        for q in ("table", "pipelines", "tables"):
+        for q in ("table", "pipelines", "tables", "cities", "skies", "skies cities"):
             scan, _ = search(b, q, limit=5, use_index=False, use_rg=False)
             idx, engine = search(b, q, limit=5, use_index=True, use_rg=False)
             self.assertEqual([h["path"] for h in idx], [h["path"] for h in scan], (q, engine))
+            if q != "table" and "pipelines" != q and q != "tables":
+                self.assertEqual([h["path"] for h in idx], ["/tables/geo.md"], q)
+
+    def test_prefilter_is_shared_by_every_form(self):
+        from dekc_search import _prefilter_term
+        for a, b in (("cities", "city"), ("skies", "sky"), ("pipelines", "pipeline"), ("daily", "dailies")):
+            p = _prefilter_term(a)
+            self.assertTrue(p is None or b.startswith(p), (a, p, b))
 
 
 if __name__ == "__main__":
