@@ -282,6 +282,19 @@ class TestWholeWordBM25(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, (args, proc.stdout, proc.stderr))
             self.assertIn("bundle not found", proc.stderr)
 
+    def test_explicit_bundle_without_root_index_is_searched(self):
+        """#406 Council 9c M3: an explicit --bundle folder is searched as on
+        main even with no root index.md; only the implicit root needs one."""
+        import json
+        import subprocess
+        script = Path(__file__).resolve().parents[1] / "scripts" / "dekc_search.py"
+        b = self._bundle("")
+        self.assertFalse((b / "index.md").exists())
+        proc = subprocess.run([sys.executable, str(script), "daily revenue", "--bundle", str(b),
+                               "--json", "--engine", "scan"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("/tables/orders.md", proc.stdout)
+
 
 class TestStemmingAndWholeWords(unittest.TestCase):
     """Porter2 stemming on index and query; "if" never matches notify/diff;
