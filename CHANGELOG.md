@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+Search and stemming (planning-board #406, #392). These notes were filed
+under 0.6.0 while that section was open. v0.6.0 (`b2635e9`) does not
+contain them. They merged after that tag in PRs #61 and #64.
+
+### Changed
+
+- **`--rank terms` is the default** (`5327beb`, #406 lab score L5). The
+  lab score found BM25 worse than the whole-word terms ranker on the
+  lab's DEKC sets (MRR 0.703 to 0.660, 34 worse ranks), mostly because
+  Query and SQL pages repeat table and column names. The default is an
+  AND match on whole words: title ×10, description ×5, tags ×4, body up
+  to 8, English stop words dropped. `--rank bm25` is opt-in. It is
+  OR-semantics BM25 over every concept, with statistics from the whole
+  bundle (`scripts/dekc_rank.py`). On that ranker, title tokens count 3×
+  and description tokens 2×, and an identifier the bundle holds whole
+  replaces its split parts (`0d7b763`).
+- **Whole words.** Neither ranker treats "log" as a hit inside "catalog".
+  "if", "ie" and "tif" still match nothing in pages that say "notify" and
+  "diff".
+- **Metadata is not content.** Only title, description, tags and body are
+  scored, so status and trust keys cannot reorder results.
+- **Porter2 stemming** (`scripts/okf_stem.py`). The old suffix chopper
+  stripped "es" before "s" and never restored a final "e", so
+  "table"/"tables", "pipeline"/"pipelines", "database"/"databases",
+  "source"/"sources" and "schedule"/"scheduled" were different tokens
+  (13 of 15 common pairs split). Porter2 (Snowball English), stdlib only,
+  runs on the index and the query. Identifiers (`fct_orders`,
+  `gold.orders`, `dbt-core`) stay whole next to their stemmed parts.
+  BM25 uses it (`2d9b04c`). The default terms ranker uses it too: a plain
+  query word matches every word with the same stem, and identifiers and
+  references match as written (`a14cd3e`).
+- **Ticket references stay whole** (`9bcbaf5`). `IF-123` is one token. It
+  is not split into the stop word "if" and `123`, so `PR-123` and "if 123
+  rows" are not evidence for `IF-123`, and `IF-123` does not match
+  `IF-1234`.
+- **Stem-safe index and ripgrep prefilter** (`41e5b25`). The prefilter
+  used to search for the prefix a word shares with its own stem, so
+  "skies" looked for "skies" and "cities" for "citi", and a page that only
+  said "sky" or "city" was dropped before the ranker. Porter2 forms of one
+  stem differ only in the stem's last letter, so the prefilter now uses
+  the stem minus that letter, cut to the part the word shares. Under 3
+  letters the term is left out of the prefilter. No miss on the 42,633-word
+  Snowball vocabulary (the old rule missed 1,547 pairs).
+- **Bundles.** A missing or wrong implicit root errors instead of falling
+  back to another folder such as `sample-knowledge/`, and that root must
+  contain `index.md` (`7cad055`). An explicit `--bundle` folder is
+  searched as given, even when it has no root `index.md` (`e913e5f`).
+
+### Methodology
+
+- `okf_stem.py` matches snowballstemmer 2.2.0 on all 42,646 words of
+  snowball-data's english/voc.txt. The same file (sha256 `8ec784f0`) ships
+  in SAC, PKC, RKC and DEKC.
+
 ## 0.6.0 — 2026-12-08
 
 OKF v0.3 (planning-board #391). Built and tested against second-brain-core
@@ -305,47 +361,6 @@ Shared harness: **second-brain retrieval lab** (planning-board #344 / #315), not
 5. **Shared validity risks:** private corpora and unpublished question files; LLM-as-judge without public transcripts; tiny sealed N for RKC; copy-pasted OKF v0.3 methodology block; SAC baseline judged run count = 1. None of that invents the gains we *could* measure — those gains are large and zero-variance on deterministic proxies.
 
 **Bottom line:** Recent capture-plugin releases couple a coordinated OKF v0.3 migration with a serious retrieval-lab pass on SAC/PKC/RKC. Independent side-by-side runs **confirm** the mechanical retrieval improvements (SAC module recall, RKC block-subject ranking, PKC nested edges + BM25 keywords) and show **no DEKC grade regression**. The headline LLM-judged percentages are **credibly reported** but **not re-executable** from public artifacts without the private brains and model API.
-
-Stemming fix (stacked on the #406 BM25 search fix). What changes for you:
-
-- **Real stemming.** The old suffix chopper stripped "es" before "s" and
-  never restored a final "e", so "table"/"tables", "pipeline"/"pipelines",
-  "database"/"databases", "source"/"sources" and "schedule"/"scheduled" were
-  different tokens and never matched each other (13 of 15 common pairs
-  split). BM25 now uses Porter2 (Snowball English) from the new stdlib-only
-  `scripts/okf_stem.py`, on both the index and the query side. Identifiers
-  (`fct_orders`, `gold.orders`, `dbt-core`) stay whole next to their
-  stemmed parts.
-
-### Methodology
-
-- `okf_stem.py` matches snowballstemmer 2.2.0 on all 42,646 words of
-  snowball-data's english/voc.txt. The same file (sha256 8ec784f0) ships in
-  SAC, PKC, RKC and DEKC.
-- Two new tests fail on the base branch and pass here. "if", "ie" and "tif"
-  still match nothing in pages that say "notify" and "diff", on both rankers.
-- Ranking changes, so this needs a retrieval-lab score (DEKC read, under
-  #392) and a Tech Council review before merge.
-
-Search fix (planning-board #406, #392). What changes for you:
-
-- **BM25 is the default.** `dekc_search.py` ranked with AND-matched raw
-  substring counts ("log" matched "catalog"). The new default
-  (`scripts/dekc_rank.py`) is OR-semantics BM25 over every concept with
-  whole-bundle statistics. `--rank terms` keeps the legacy match.
-- **Whole words and stop words** in both rankers.
-- **Metadata is not content.** Only title, description, tags and body are
-  scored, so status and trust keys cannot reorder results.
-
-### Methodology
-
-- New tests fail on main and pass here (BM25 default with OR semantics,
-  substrings and stop words match nothing, trust keys inert). Ladder tests
-  now pass `rank="terms"`, since the ladder only serves that ranker.
-- DEKC has never been benchmarked. The first measurement (planning-board
-  #392) runs on this ranker under the #406 method.
-
-## Unreleased
 
 ## 0.5.3 — 2026-09-12
 
