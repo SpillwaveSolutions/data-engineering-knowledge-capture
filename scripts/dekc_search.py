@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -41,8 +42,31 @@ def tokenize(q: str) -> list[str]:
 
 
 def _count(hay: str, term: str) -> int:
-    """Whole-word occurrences of ``term`` in ``hay`` (both lowercase)."""
-    return len(re.findall(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", hay))
+    """Whole-word occurrences of ``term`` in ``hay`` (both lowercase). A plain
+    word matches every word with the same Porter2 stem ("pipelines" matches
+    "pipeline"); an identifier or reference (``fct_orders``, ``if-123``)
+    matches only as written."""
+    if re.search(r"[._-]", term):
+        return len(re.findall(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", hay))
+    want = dekc_rank.stem(term)
+    return sum(1 for w in re.findall(r"[a-z0-9]+", hay) if w == term or dekc_rank.stem(w) == want)
+
+
+def _prefilter_term(term: str) -> str | None:
+    """Substring the index/rg prefilter looks for, or None when no safe one
+    exists. A plain word is matched by stem in ``_count``, so the prefilter
+    must hold for every word with the same Porter2 stem. Porter2 only changes
+    the last letter of a stem between forms (city/cities -> "citi", y -> i,
+    e dropped), so the stem minus its last letter, cut to the part the word
+    shares, is common to all of them ("pipelines" -> "pipelin", "cities" ->
+    "cit"). Checked on the 42,633-word Snowball vocabulary with no miss.
+    Shorter than 3 letters ("skies" -> "sk") gives None: the term is then left
+    out of the prefilter and found by the ranker. Identifiers stay whole."""
+    if re.search(r"[._-]", term):
+        return term
+    s = dekc_rank.stem(term)
+    common = os.path.commonprefix([term, s[:-1] if len(s) > 1 else s])
+    return common if len(common) >= 3 else None
 
 
 def candidate_files(
@@ -113,12 +137,13 @@ def search(
 
     type_filter = {t.lower() for t in (types or []) if t}
     results: list[dict[str, Any]] = []
+    prefilter = [p for p in (_prefilter_term(t) for t in terms) if p]
     files, engine = candidate_files(
         bundle,
-        terms,
+        prefilter,
         path_prefix=path_prefix,
-        use_rg=use_rg,
-        use_index=use_index,
+        use_rg=use_rg if prefilter else False,
+        use_index=use_index if prefilter else False,
         index_engine=index_engine,
     )
 

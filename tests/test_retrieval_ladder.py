@@ -295,5 +295,75 @@ class TestWholeWordBM25(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("/tables/orders.md", proc.stdout)
 
+
+class TestStemmingAndWholeWords(unittest.TestCase):
+    """Porter2 stemming on index and query; "if" never matches notify/diff;
+    identifiers stay whole next to their stemmed parts."""
+
+    PAIRS = [("table", "tables"), ("pipeline", "pipelines"), ("class", "classes"),
+             ("process", "processes"), ("create", "created"), ("query", "queries"),
+             ("source", "sources"), ("database", "databases"), ("schedule", "scheduled"),
+             ("use", "used"), ("run", "running"), ("status", "statuses")]
+
+    def test_frozen_porter2_stems(self):
+        import okf_stem
+        frozen = {"tables": "tabl", "table": "tabl", "pipelines": "pipelin", "databases": "databas",
+                  "scheduled": "schedul", "queries": "queri", "created": "creat", "orders": "order",
+                  "notify": "notifi", "diff": "diff", "logging": "log", "catalog": "catalog"}
+        for word, want in frozen.items():
+            self.assertEqual(okf_stem.stem(word), want, word)
+
+    def test_inflections_share_one_token(self):
+        import dekc_rank
+        for a, b in self.PAIRS:
+            self.assertEqual(dekc_rank.tokenize(a), dekc_rank.tokenize(b), (a, b))
+        self.assertEqual(dekc_rank.tokenize("if it is a"), [])
+        toks = dekc_rank.tokenize("fct_orders gold.orders dbt-core")
+        for t in ("fct_orders", "gold.orders", "dbt-core", "fct", "order", "gold", "dbt", "core"):
+            self.assertIn(t, toks, t)
+
+    def _bundle(self) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "tables").mkdir()
+        rows = {"notifier": ("Notifier", "We notify owners and diff the tables nightly."),
+                "gate": ("Gate", "Runs if the pipeline was created."),
+                "geo": ("Geo", "One city under a clear sky.")}
+        for slug, (title, body) in rows.items():
+            (tmp / f"tables/{slug}.md").write_text(
+                f"---\ntype: Table\ntitle: {title}\n---\n# {title}\n{body}\n", encoding="utf-8")
+        return tmp
+
+    def test_if_never_matches_notify_or_diff(self):
+        b = self._bundle()
+        for rank in ("bm25", "terms"):
+            for q in ("if", "ie", "tif"):
+                self.assertEqual(search(b, q, limit=5, rank=rank, use_index=False, use_rg=False)[0], [], (rank, q))
+
+    def test_search_matches_inflected_forms(self):
+        b = self._bundle()
+        hits, _ = search(b, "table", limit=5, use_index=False, use_rg=False)
+        self.assertEqual([h["path"] for h in hits], ["/tables/notifier.md"])
+        hits, _ = search(b, "pipelines", limit=5, use_index=False, use_rg=False)
+        self.assertEqual([h["path"] for h in hits], ["/tables/gate.md"])
+
+    def test_index_prefilter_keeps_inflected_forms(self):
+        """The default terms ranker matches by stem, so the index prefilter must
+        not drop a page that holds only another form of the word."""
+        b = self._bundle()
+        for q in ("table", "pipelines", "tables", "cities", "skies", "skies cities"):
+            scan, _ = search(b, q, limit=5, use_index=False, use_rg=False)
+            idx, engine = search(b, q, limit=5, use_index=True, use_rg=False)
+            self.assertEqual([h["path"] for h in idx], [h["path"] for h in scan], (q, engine))
+            if q != "table" and "pipelines" != q and q != "tables":
+                self.assertEqual([h["path"] for h in idx], ["/tables/geo.md"], q)
+
+    def test_prefilter_is_shared_by_every_form(self):
+        from dekc_search import _prefilter_term
+        for a, b in (("cities", "city"), ("skies", "sky"), ("pipelines", "pipeline"), ("daily", "dailies")):
+            p = _prefilter_term(a)
+            self.assertTrue(p is None or b.startswith(p), (a, p, b))
+
+
 if __name__ == "__main__":
     unittest.main()
