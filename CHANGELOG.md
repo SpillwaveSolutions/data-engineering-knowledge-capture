@@ -306,6 +306,26 @@ Shared harness: **second-brain retrieval lab** (planning-board #344 / #315), not
 
 **Bottom line:** Recent capture-plugin releases couple a coordinated OKF v0.3 migration with a serious retrieval-lab pass on SAC/PKC/RKC. Independent side-by-side runs **confirm** the mechanical retrieval improvements (SAC module recall, RKC block-subject ranking, PKC nested edges + BM25 keywords) and show **no DEKC grade regression**. The headline LLM-judged percentages are **credibly reported** but **not re-executable** from public artifacts without the private brains and model API.
 
+Search fix (planning-board #406, #392). What changes for you:
+
+- **BM25 is the default.** `dekc_search.py` ranked with AND-matched raw
+  substring counts ("log" matched "catalog"). The new default
+  (`scripts/dekc_rank.py`) is OR-semantics BM25 over every concept with
+  whole-bundle statistics. `--rank terms` keeps the legacy match.
+- **Whole words and stop words** in both rankers.
+- **Metadata is not content.** Only title, description, tags and body are
+  scored, so status and trust keys cannot reorder results.
+
+### Methodology
+
+- New tests fail on main and pass here (BM25 default with OR semantics,
+  substrings and stop words match nothing, trust keys inert). Ladder tests
+  now pass `rank="terms"`, since the ladder only serves that ranker.
+- DEKC has never been benchmarked. The first measurement (planning-board
+  #392) runs on this ranker under the #406 method.
+
+## Unreleased
+
 ## 0.5.3 — 2026-09-12
 
 Breadth-first reverse-engineering plan, matching SAC 0.5.6’s plan → task list →

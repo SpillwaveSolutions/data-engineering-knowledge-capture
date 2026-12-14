@@ -701,13 +701,18 @@ def load_config(repo_root: Path) -> dict[str, Any]:
     return {}
 
 
-def resolve_knowledge_root(repo_root: Path, override: str | None = None) -> Path:
+def resolve_knowledge_root(repo_root: Path, override: str | None = None, *, strict: bool = False) -> Path:
+    """The bundle to use. ``strict`` (search, #406): never fall through to
+    another folder such as ``sample-knowledge/``; return the intended root so
+    the caller's "bundle not found" check fires."""
     if override:
         root = Path(override)
         return root if root.is_absolute() else (repo_root / root)
     cfg = load_config(repo_root)
     name = cfg.get("knowledge_root") or "knowledge"
     intended = repo_root / name
+    if strict:
+        return intended
     for candidate in (
         intended,
         repo_root / "sample-knowledge",
