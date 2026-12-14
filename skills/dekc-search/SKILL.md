@@ -1,6 +1,6 @@
 ---
 name: dekc-search
-description: Full-text search over the DEKC knowledge bundle (BM25 over whole words, type filters). Use when finding tables, lineage, or metrics by keyword.
+description: Full-text search over the DEKC knowledge bundle (whole-word terms rank by default, Porter2 on plain words, type filters). Use when finding tables, lineage, or metrics by keyword.
 ---
 
 # Search
