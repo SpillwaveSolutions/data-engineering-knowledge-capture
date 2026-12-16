@@ -2,9 +2,51 @@
 
 ## Unreleased
 
-Search and stemming (planning-board #406, #392). These notes were filed
-under 0.6.0 while that section was open. v0.6.0 (`b2635e9`) does not
-contain them. They merged after that tag in PRs #61 and #64.
+## 0.7.0 — 2026-12-16
+
+Search and stemming (planning-board #406, #392). These changes merged
+after v0.6.0 (`b2635e9`) in PRs #61 and #64.
+
+### What changes for you
+
+- Search finds the right page more often. Plural and tense forms now
+  match ("tables" finds "table", "scheduled" finds "schedule").
+- Words match whole. A search for "log" no longer hits "catalog", and a
+  ticket key like `IF-123` matches only that ticket.
+- The default ranking stays the whole-word terms ranker. BM25 is
+  available with `--rank bm25` if you want it.
+- Status and trust keys no longer reorder results. Only title,
+  description, tags and body are scored.
+- A missing or wrong implicit bundle root now errors instead of quietly
+  searching another folder. An explicit `--bundle` folder is searched as
+  given.
+
+### Methodology
+
+- Every merged search change was scored as its own lever in the
+  retrieval lab before merge. Stage 1 is a $0 deterministic recall and
+  rank check of the plugin's own `dekc_search` on frozen question sets,
+  main vs PR, each arm run twice (`PYTHONHASHSEED=0`), with ordered
+  verdicts INVALID > HARM > PASS > NEUTRAL > HOLD. For DEKC the lab used
+  61 frozen harborline questions plus 10 sample questions, with
+  `--engine scan`. No LLM judge was run, so model spend was $0.
+- The first DEKC#61 (BM25 as default) scored HARM: MRR 0.7033 to 0.6598
+  with 34 worse ranks, mostly from BM25 body term frequency on Query and
+  SQL pages that repeat table names. Fix `5327beb` kept the whole-word
+  terms ranker as the default with BM25 opt-in. Lever L5 then scored
+  NEUTRAL: MRR 0.7033 to 0.7385, with no group loss.
+- DEKC#64 (Porter2 in the terms ranker), lever L9, scored NEUTRAL. Known
+  limit: question hb62 moved from rank 1 to rank 4.
+- The scoring plan and every result set went through Tech Council review
+  (Grok, Codex and Claude Opus seats) over many rounds. The final round
+  (9d) passed at 75/100 with 0 blockers. The Council's last round on DEKC
+  found two issues, both fixed before merge: the prefilter dropped
+  sky/city forms (fixed in `41e5b25`, 0 misses on the Snowball
+  vocabulary), and an explicit `--bundle` without `index.md` was refused
+  (fixed in `e913e5f`).
+- `okf_stem.py` matches snowballstemmer 2.2.0 on all 42,646 words of
+  snowball-data's english/voc.txt. The same file (sha256 `8ec784f0`) ships
+  in SAC, PKC, RKC and DEKC.
 
 ### Changed
 
@@ -49,12 +91,6 @@ contain them. They merged after that tag in PRs #61 and #64.
   back to another folder such as `sample-knowledge/`, and that root must
   contain `index.md` (`7cad055`). An explicit `--bundle` folder is
   searched as given, even when it has no root `index.md` (`e913e5f`).
-
-### Methodology
-
-- `okf_stem.py` matches snowballstemmer 2.2.0 on all 42,646 words of
-  snowball-data's english/voc.txt. The same file (sha256 `8ec784f0`) ships
-  in SAC, PKC, RKC and DEKC.
 
 ## 0.6.0 — 2026-12-08
 
