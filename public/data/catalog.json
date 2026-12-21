@@ -1,6 +1,6 @@
 {
   "title": "Retail Lake Sample Knowledge",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "depends_on": [
     "project-knowledge-capture",
     "okf-graph-eng"

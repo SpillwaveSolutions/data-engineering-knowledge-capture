@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-21
+
+Walk lineage and table-first search (planning-board #392). These changes
+merged after v0.7.0 (`178c24f`) in PRs #63 (`0cf1be5`) and #68
+(`708066f`).
+
+### What changes for you
+
+- The walk resolves schema-qualified SQL refs such as `silver.vehicle_trips`
+  to the exact table page. It no longer makes phantom stub pages for them.
+- Each output table gets `derived_from` edges from its own SQL, so the
+  lineage walk can follow a table upstream.
+- Search ranks a table page just above its `/queries/` or `/sql/` sibling
+  in the default `terms` ranker. A pack that starts from the top hit now
+  starts at the table and walks its lineage. `--rank bm25` does not change.
+- The cost is pack size. On the sealed set, the pack token mean goes from
+  387.9 to 520.8 (+34%) and the p50 from 408 to 472.
+
+### Methodology
+
+- These are lab retrieval scores: the recall of golden source pages in the
+  top-k hits plus the pack. They are not LLM-judged answer quality. All work
+  was $0 except the Tech Council reviews.
+- The lab ran a DEV loop with one lever at a time on a frozen DEV set of 61
+  Harborline rows. Each lever passed a screen against the baseline before
+  it moved on. The walk fix (levers A and B) became the new baseline `d0`,
+  and `dD` (table first) was the winning search lever.
+- Sealed sets were written, checked, and run by separate agents. The
+  builder never saw a sealed row or a run file, only aggregates. A separate
+  scorer applied a pass rule that was frozen before the run.
+- The Tech Council (Grok, Codex, and Claude Opus seats) reviewed the design
+  and every result set.
+- Port to v0.7.0, DEV recheck: `d0` 0.848 and `dD` 0.905 overall,
+  downstream 0.609 and 0.929. Council pass 86.
+- Sealed v3 was retired. 15 of 20 queries returned no hit on either arm, so
+  v3 did not measure `dD`. Council pass 89.
+- Sealed v4 design: a reach rule (each 2-to-4-word query must reach a
+  source page in the `d0` top 5), checked on `d0` only. The lift therefore
+  covers only rows that `d0` can already reach. Council pass 93 on round 6.
+  One answer-text edit after the checker's 3-round cap is disclosed. Answer
+  text does not enter the score.
+- Sealed v4 result, one run: total 0.846 to 0.900, downstream 0.683 to 0.900
+  (5 of 20 rows), 3 rows up and 0 down. Every rule of the frozen pass rule
+  passed. Token mean 520.8 (cap 581.85), p50 472 (cap 670). Council pass 93.
+
+### Known issues
+
+- Since v0.7.0, Porter2 stemming drops DEV row hb19 (source, "customer
+  accounts") from 1.0 to 0.5, because a business-object page ranks first.
+  This release does not fix it.
+
 ## 0.7.0 — 2026-12-16
 
 Search and stemming (planning-board #406, #392). These changes merged
