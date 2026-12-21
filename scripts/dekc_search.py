@@ -23,6 +23,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dekc_common import (  # noqa: E402
+    iter_typed_edges,
+    LAYER_ORDER,
     find_rg,
     is_concept_path,
     iter_concept_paths,
@@ -204,7 +206,50 @@ def search(
         )
 
     results.sort(key=lambda r: (-r["score"], r["title"]))
-    return results[:limit], engine
+    return _tables_first(bundle, results)[:limit], engine
+
+
+def _same_file_table(bundle: Path, stem: str, tables: list[str]) -> str | None:
+    """The table page that the SQL file behind /queries/<stem>.md writes, or None."""
+    query = bundle / "queries" / f"{stem}.md"
+    if query.is_file():
+        fm, _ = parse_frontmatter(query.read_text(encoding="utf-8"))
+        for target, rel in iter_typed_edges(fm):
+            if rel == "writes_to" and target.startswith("/tables/"):
+                return target
+    prefix = re.compile(rf"^({'|'.join(LAYER_ORDER)})-")
+    match = [t for t in tables if prefix.sub("", Path(t).stem) == stem]
+    return match[0] if len(match) == 1 else None
+
+
+def _tables_first(bundle: Path, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Move a table page just above its query and SQL siblings (#392 loop 2, lever dD).
+
+    Only pages that passed the term filter move. The order of every other hit
+    stays as ranked. An ambiguous stem (two tables match) changes nothing.
+    """
+    paths = {r["path"] for r in results}
+    tables = ["/tables/" + p.name for p in sorted((bundle / "tables").glob("*.md"))]
+    owner: dict[str, str] = {}
+    for r in results:
+        if r["path"].startswith(("/queries/", "/sql/")):
+            table = _same_file_table(bundle, Path(r["path"]).stem, tables)
+            if table in paths:
+                owner[r["path"]] = table
+    if not owner:
+        return results
+    by_path = {r["path"]: r for r in results}
+    out: list[dict[str, Any]] = []
+    placed: set[str] = set()
+    for r in results:
+        table = owner.get(r["path"])
+        if table and table not in placed:
+            out.append(by_path[table])
+            placed.add(table)
+        if r["path"] not in placed:
+            out.append(r)
+            placed.add(r["path"])
+    return out
 
 
 def _search_bm25(
